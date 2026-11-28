@@ -4,23 +4,28 @@
 faire d'Android Auto sans fil, ou quand le Wi-Fi de la voiture rame. L'état des essais est dans le
 [journal des versions](../CHANGELOG.md).
 
-Avec le câble, l'image, les commandes, le micro, le GPS et le guidage passent par l'USB. Le service essaie aussi le
-son direct par USB (musique et annonces), sans modifier les appels ni le micro. Il utilise les sorties
-`entertainment` et `carplay_alt` et les routes audio observées sur un autre EntryNav2.
+Avec le câble, l'image, les commandes, le micro, le GPS et le son Android Auto passent par l'USB. La musique et les
+sons système utilisent la sortie ALSA `entertainment` et la route `0x315` ; le guidage utilise `carplay_alt` et
+`0x31a`, même pendant la musique. Ces paires ont été rapportées audibles sur un autre EntryNav2 (BMW X1 F48,
+[Jiraiya43/EntryNav2-Android-Auto#143](https://github.com/Jiraiya43/EntryNav2-Android-Auto/pull/143)), pas sur toutes
+les variantes. Elles ne sont pas les identifiants `0x1d0` et A2I d'un NBT EVO QNX.
+Le service essaie actuellement ce profil sans reconnaître la version de l'unité : sa compatibilité avec une autre
+variante n'est pas établie.
 
-**Le son direct n'a pas encore été vérifié en voiture sur cette version.** Si les sorties ou la lecture de la table
-des routes ne sont pas disponibles, le service conserve le son Bluetooth. En cas d'erreur pendant une session directe,
-il la relance en Bluetooth et conserve ce choix jusqu'à l'arrêt du service. Le service ne vérifie pas si le téléphone
-est connecté en Bluetooth : vérifier la connexion média en cas de repli. Si la libération de la route audio ne peut pas
-être confirmée, une nouvelle session est refusée plutôt que de risquer un conflit avec le son de la voiture.
-
-Pour forcer le Bluetooth dès le départ, Android Auto arrêté, créer `/var/local/data/AA/usb-bluetooth-audio` ; retirer
-ce fichier pour réessayer le son direct au prochain démarrage. Le sans-fil garde son comportement Bluetooth actuel.
+**Le son direct et ces routes n'ont pas encore été vérifiés sur cette voiture.** Il n'y a pas de repli automatique
+vers Bluetooth : si le son direct ne peut pas démarrer ou échoue, la session USB est refusée ou interrompue ; arrêter
+et redémarrer le service pour réessayer. Si la libération d'une route ne peut pas être confirmée, une nouvelle session
+est refusée plutôt que de risquer un conflit avec le son de la voiture. Les appels restent gérés par le Bluetooth
+mains libres de la voiture ; le sans-fil garde son comportement Bluetooth actuel.
 
 L'outil de développement `evo-check --audio-routes` lit la table des connexions audio sans construire ni supprimer de
 route ; `evo-check --context` relève notamment la configuration ALSA et la version du système. Ces relevés ne prouvent
 pas qu'une route soit utilisable. Le contexte contient aussi des informations réseau : les retirer avant de partager
 sa sortie.
+
+Avant utilisation en route, vérifier voiture à l'arrêt : musique et volume, guidage pendant la radio et la musique,
+Assistant et micro, appels mains libres et reprise, changement de source, puis arrêt et débranchement. Vérifier aussi
+que l'écran Android Auto reste affiché après l'Assistant. Les essais PC et la compilation ne prouvent aucun de ces points.
 
 ## Choisir le câble ou le sans-fil
 
@@ -85,5 +90,5 @@ case du menu retire le fichier, nom de prise compris : il est à réécrire ensu
 |---|---|
 | Rien ne se passe au branchement | Câble de données et non de charge seule. Sur le téléphone, choisir « Transfert de fichiers » dans la notification USB, puis rebrancher. |
 | Le téléphone affiche Android Auto mais pas l'iDrive | Débrancher, attendre 10 secondes, rebrancher. |
-| Pas de son | Forcer le Bluetooth avec `usb-bluetooth-audio`, redémarrer Android Auto et vérifier que le téléphone est connecté à la voiture en média. |
+| Pas de son | Relever la version du système, la configuration ALSA et la table des routes ; une sortie ouverte ou une route acceptée ne prouve pas qu'elle atteint les haut-parleurs. Redémarrer le service après une erreur. |
 | Toujours rien | Activer les journaux ([maintenance](MAINTENANCE.md)), reproduire, et joindre le journal du service à un ticket : les lignes `[UsbLoop]` et `[UsbBridge]` disent ce qui a été vu sur les prises. |

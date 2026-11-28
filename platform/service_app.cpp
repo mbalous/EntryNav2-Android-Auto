@@ -42,7 +42,7 @@ ServiceApp::ServiceApp(uint16_t p, bool v, std::atomic<int>* quit)
       wppAccepted(false),
       projectionOverUsb(false),
       directAudio(false),
-      audioFallback(false),
+      audioBlocked(false),
       audioRouteUsed(false),
       audioCleanupRequested(false),
       lostWireless(0),
@@ -153,17 +153,16 @@ ServiceApp::Turn ServiceApp::turn(bool service) {
     Turn t;
     if (audioPlayer.failure() && pthread_mutex_trylock(&connectMu) == 0) {
         pthread_mutex_lock(&mu);
-        const bool fallback = directAudio && session.isActive();
-        if (fallback) {
+        const bool failed = directAudio && session.isActive();
+        if (failed) {
             directAudio = false;
-            audioFallback = true;
+            audioBlocked = true;
         }
         pthread_mutex_unlock(&mu);
-        if (fallback) {
-            ELOG("ServiceApp",
-                 "direct audio failed (%d): restarting USB in Bluetooth mode for this run; Bluetooth media "
-                 "connection is not checked",
+        if (failed) {
+            ELOG("ServiceApp", "USB direct audio failed (%d); stopping session, restart service to retry",
                  audioPlayer.failure());
+            audioRoute.request(0);
             session.requestDisconnect();
         }
         pthread_mutex_unlock(&connectMu);
@@ -502,6 +501,7 @@ void ServiceApp::ended(void* user) {
     ServiceApp* a = static_cast<ServiceApp*>(user);
     // No stop()/join here: this callback runs on the AA session thread.
     a->mic.request(false);
+    a->audioPlayer.endSession();
     a->kombi.onSessionEnded();
     a->kombiMost.onSessionEnded();
     const bool goodbye = a->session.phoneSaidGoodbye();
@@ -509,7 +509,7 @@ void ServiceApp::ended(void* user) {
     const bool audioFailed =
         a->projectionOverUsb && a->directAudio && (a->session.audioFailed() || a->audioPlayer.failure() != 0);
     if (audioFailed) {
-        a->audioFallback = true;
+        a->audioBlocked = true;
     }
     a->directAudio = false;
     a->focus = false;
@@ -522,7 +522,8 @@ void ServiceApp::ended(void* user) {
     }
     pthread_mutex_unlock(&a->mu);
     if (audioFailed) {
-        ELOG("ServiceApp", "direct audio failed: next USB session uses Bluetooth; media connection is not checked");
+        a->audioRoute.request(0);
+        ELOG("ServiceApp", "USB direct audio failed; restart the service to retry");
     }
     a->server.notifySessionEnded();
     ELOG("ServiceApp", "session ended%s", goodbye ? " (the phone said goodbye)" : lost ? " (lost)" : "");
@@ -545,9 +546,12 @@ void ServiceApp::startProjection(int fd, bool overUsb) {
         return;
     }
     pthread_mutex_lock(&a->mu);
-    bool ready = a->ready;
+    bool ready = a->ready && (!overUsb || !a->audioBlocked);
     pthread_mutex_unlock(&a->mu);
     if (!ready) {
+        if (overUsb) {
+            ELOG("ServiceApp", "USB session refused: service not ready or direct audio is blocked");
+        }
         close(fd);
         a->server.notifySessionEnded();
         pthread_mutex_unlock(&a->connectMu);
@@ -598,7 +602,7 @@ void ServiceApp::startProjection(int fd, bool overUsb) {
         }
         a->audioRouteUsed = false;
         a->audioCleanupRequested = false;
-        a->audioRoute.enable(true);
+        a->audioRoute.enable(overUsb);
     }
     bool videoOk = true;
     if (a->videoEnabled) {
@@ -624,15 +628,12 @@ void ServiceApp::startProjection(int fd, bool overUsb) {
         ELOG("ServiceApp", "Android Auto starts aside: the iDrive app shows it once iDrive is on its page");
     }
     bool direct = false;
-    pthread_mutex_lock(&a->mu);
-    const bool mayTryAudio = overUsb && !a->audioFallback && access(contract::kUsbBluetoothAudio, F_OK) != 0;
-    pthread_mutex_unlock(&a->mu);
     for (unsigned waited = 0;
-         mayTryAudio && !a->audioRoute.ready() && !a->audioRoute.failure() && waited < 2000 && !a->stopRequested();
+         overUsb && !a->audioRoute.ready() && !a->audioRoute.failure() && waited < 2000 && !a->stopRequested();
          waited += 50) {
         usleep(50000);
     }
-    if (mayTryAudio && a->audioRoute.ready()) {
+    if (overUsb && a->audioRoute.ready()) {
         direct = a->audioPlayer.startRouted(a->audioRoute, "entertainment", "carplay_alt");
         if (direct) {
             a->audioRouteUsed = true;
@@ -641,7 +642,16 @@ void ServiceApp::startProjection(int fd, bool overUsb) {
         }
     }
     if (overUsb && !direct) {
-        ELOG("ServiceApp", "USB audio uses Bluetooth; verify that Bluetooth media is connected (not checked here)");
+        ELOG("ServiceApp", "USB direct audio setup failed (route ready=%d, error=%d); restart service to retry",
+             a->audioRoute.ready(), a->audioRoute.failure());
+        close(fd);
+        a->server.notifySessionEnded();
+        pthread_mutex_lock(&a->mu);
+        a->audioBlocked = true;
+        a->tcpPreparing = false;
+        pthread_mutex_unlock(&a->mu);
+        pthread_mutex_unlock(&a->connectMu);
+        return;
     }
     pthread_mutex_lock(&a->mu);
     a->directAudio = direct;

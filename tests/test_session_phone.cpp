@@ -1158,6 +1158,9 @@ std::string directAudioSession() {
     phone.send(9, kSealed, bytes({0x80, 0x01, 0x08, 0x0b}));
     phone.send(9, kSealed, bytes({0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, 4, 1, 2, 3, 4}));
     phone.send(9, kSealed, bytes({0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, 5, 1, 2, 3}));
+    phone.send(16, kSealed, bytes({0x80, 0x01, 0x08, 0x0c}));
+    phone.send(16, kSealed, bytes({0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, 7, 0x33, 0x44}));
+    phone.send(16, kSealed, bytes({0x80, 0x02}));
     phone.send(8, kSealed, bytes({0x80, 0x02}));
     phone.send(8, kSealed, bytes({0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, 6, 1, 2}));
     phone.settle();
@@ -1167,6 +1170,8 @@ std::string directAudioSession() {
         "audio stream ch=8 session=7 config=1 start=1",  "audio data ch=8 session=7 pts=3 1122",
         "audio stream ch=8 session=7 config=1 start=0",  "audio stream ch=8 session=9 config=0 start=1",
         "audio stream ch=9 session=11 config=0 start=1", "audio data ch=9 session=11 pts=4 01020304",
+        "audio stream ch=16 session=12 config=0 start=1", "audio data ch=16 session=12 pts=7 3344",
+        "audio stream ch=16 session=12 config=0 start=0",
         "audio stream ch=8 session=9 config=0 start=0",
     };
     if (events != expected) {
@@ -1174,6 +1179,9 @@ std::string directAudioSession() {
     }
     if (std::find(log.begin(), log.end(), "hu ch=9 fl=0b 8004 080b1001") == log.end()) {
         return "media ack did not retain the stream session id";
+    }
+    if (std::count(log.begin(), log.end(), "hu ch=16 fl=0b 8004 080c1001") != 1) {
+        return "system audio ack did not retain its stream session id";
     }
     phone.leave();
     if (!waitEnded(link.session)) {
@@ -1224,6 +1232,7 @@ std::string invalidAudioStart() {
         bytes({0x80, 0x01, 0x08, 0x01, 0x10, 0x02}),  // unknown speech configuration
         bytes({0x80, 0x01, 0x08, 0x01, 0x10, 0x80}),  // truncated protobuf
         bytes({0x80, 0x01, 0x08, 0x01, 0x12, 0x00}),  // configuration has wrong wire type
+        bytes({0x80, 0x01, 0x08, 0x01, 0x10, 0x01}),  // system only offers configuration 0
     };
     for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
         std::vector<std::string> log;
@@ -1232,7 +1241,7 @@ std::string invalidAudioStart() {
         phone.handshake();
         phone.discover();
         takeEvents();
-        phone.send(8, kSealed, invalid[i]);
+        phone.send(i == 3 ? 16 : 8, kSealed, invalid[i]);
         phone.untilClosed();
         if (!waitEnded(link.session)) {
             return "invalid START did not end session";

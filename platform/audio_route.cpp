@@ -119,6 +119,8 @@ void AudioRoute::call(Phase phase, uint16_t route, uint32_t now, VmostPort& port
     phase_ = phase;
     received_ = false;
     timedOut_ = false;
+    ELOG("AudioRoute", "%s connection 0x%x (handle 0x%x)", phase == kRemove ? "releasing" : "building", route,
+         handle_);
     sentAt_ = now;
     if (port.send(m) != 0) {
         fail("route request refused by vMOST");
@@ -199,6 +201,7 @@ void AudioRoute::tick(uint32_t now, VmostPort& port) {
                 fail("built route is not active in the table");
             } else if (!failure_.load() && enabled_.load() && desired_.load() == route_) {
                 usable_.store(route_);
+                ELOG("AudioRoute", "connection 0x%x granted and present in the table", route_);
             }
             nextPoll_ = now + kPollMs;
             phase_ = kPlaying;

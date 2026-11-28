@@ -98,9 +98,9 @@ AASession::AASession(Clock clock, void* clockData)
     pthread_mutex_init(&lifecycleLock_, nullptr);
     pthread_mutex_init(&socketLock_, nullptr);
     memset(mediaSessions_, 0, sizeof(mediaSessions_));
-    audioMessages_[0] = audioMessages_[1] = 0;
-    audioActive_[0] = audioActive_[1] = false;
-    audioConfig_[0] = audioConfig_[1] = 0;
+    memset(audioMessages_, 0, sizeof(audioMessages_));
+    memset(audioActive_, 0, sizeof(audioActive_));
+    memset(audioConfig_, 0, sizeof(audioConfig_));
     resetCounters();
 }
 
@@ -270,9 +270,10 @@ bool AASession::start(int client_fd) {
     microphoneChunks_ = 0;
     mediaMessages_ = 0;
     memset(mediaSessions_, 0, sizeof(mediaSessions_));
-    audioMessages_[0] = audioMessages_[1] = 0;
-    audioAcks_[0].clear();
-    audioAcks_[1].clear();
+    memset(audioMessages_, 0, sizeof(audioMessages_));
+    for (unsigned i = 0; i < 3; ++i) {
+        audioAcks_[i].clear();
+    }
     lastReceivedMs_ = 0;  // the previous thread is joined
     givenUp_ = false;
     versionTaken_ = false;
@@ -354,10 +355,12 @@ void AASession::run() {
 
 void AASession::finish() {
     inbox_.stopLocation();
-    audioAcks_[0].clear();
-    audioAcks_[1].clear();
+    for (unsigned i = 0; i < 3; ++i) {
+        audioAcks_[i].clear();
+    }
     stopAudio(channel::kGuidanceAudio);
     stopAudio(channel::kMediaAudio);
+    stopAudio(channel::kSystemAudio);
     // This thread alone closes the socket, whether the session ended by itself or stop() asked; the ended callback
     // runs only in the first case.
     const bool endedByItself = clearRunning();
@@ -475,7 +478,7 @@ bool AASession::receiveExactly(uint8_t* to, size_t size) {
 }
 
 void AASession::deferAudioAck(uint8_t channel, uint32_t session, size_t pcmBytes, uint32_t sampleRate) {
-    const unsigned index = channel == channel::kMediaAudio ? 1 : 0;
+    const unsigned index = channel::audioIndex(channel);
     std::deque<AudioAck>& queue = audioAcks_[index];
     if (queue.size() >= kMaxUnacked) {
         sendSealed(channel, message::mediaAck(queue.front().session));
@@ -483,7 +486,7 @@ void AASession::deferAudioAck(uint8_t channel, uint32_t session, size_t pcmBytes
     }
     const uint64_t now = monotonicUs();
     const uint64_t start = !queue.empty() && queue.back().dueUs > now ? queue.back().dueUs : now;
-    const size_t frameBytes = index ? 4 : 2;
+    const size_t frameBytes = index == 1 ? 4 : 2;
     uint64_t duration = static_cast<uint64_t>(pcmBytes / frameBytes) * 1000000ULL / sampleRate;
     if (duration > 500000) {
         duration = 500000;  // the player retains at most 500 ms of any oversized frame
@@ -493,9 +496,9 @@ void AASession::deferAudioAck(uint8_t channel, uint32_t session, size_t pcmBytes
 }
 
 void AASession::sendDueAudioAcks(uint64_t nowUs) {
-    for (unsigned index = 0; index < 2; ++index) {
+    for (unsigned index = 0; index < 3; ++index) {
         std::deque<AudioAck>& queue = audioAcks_[index];
-        const uint8_t channel = index ? channel::kMediaAudio : channel::kGuidanceAudio;
+        const uint8_t channel = channel::audioChannel(index);
         while (!queue.empty() && queue.front().dueUs <= nowUs) {
             const uint32_t session = queue.front().session;
             queue.pop_front();
@@ -507,7 +510,7 @@ void AASession::sendDueAudioAcks(uint64_t nowUs) {
 }
 
 void AASession::flushAudioAcks(uint8_t channel) {
-    const unsigned index = channel == channel::kMediaAudio ? 1 : 0;
+    const unsigned index = channel::audioIndex(channel);
     std::deque<AudioAck>& queue = audioAcks_[index];
     while (!queue.empty()) {
         const uint32_t session = queue.front().session;
@@ -521,7 +524,7 @@ void AASession::flushAudioAcks(uint8_t channel) {
 
 uint64_t AASession::audioAckWaitUs(uint64_t nowUs) const {
     uint64_t delay = 1000000;
-    for (unsigned index = 0; index < 2; ++index) {
+    for (unsigned index = 0; index < 3; ++index) {
         if (!audioAcks_[index].empty()) {
             const uint64_t due = audioAcks_[index].front().dueUs;
             const uint64_t left = due > nowUs ? due - nowUs : 0;

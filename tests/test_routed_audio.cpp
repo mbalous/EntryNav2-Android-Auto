@@ -80,6 +80,7 @@ int main(int argc, char** argv) {
     const uint8_t voice[] = {1, 0, 2, 0};
     evo::AudioPlayer::stream(8, 1, 0, true, &player);
     evo::AudioPlayer::data(8, 1, voice, sizeof(voice), 0, &player);
+    evo::AudioPlayer::stream(8, 1, 0, false, &player);  // the route may be granted after STOP
     waitRequest(route, port, 2);
     assert(port.messages.back().function == 0xC03);
     table(route, {1});
@@ -146,6 +147,34 @@ int main(int argc, char** argv) {
     answer(route, port.messages.back());
     route.tick(evo::monoMs() + 1204, port);
     route.finish(port);
+    evo::AudioRoute missingPromptRoute;
+    evo::AudioPlayer missingPrompt;
+    assert(missingPrompt.startRouted(missingPromptRoute, "test", "missing", argv[1]));
+    evo::AudioPlayer::stream(8, 3, 0, true, &missingPrompt);
+    evo::AudioPlayer::data(8, 3, voice, sizeof(voice), 0, &missingPrompt);
+    for (unsigned i = 0; i < 200 && !missingPrompt.failure(); ++i) {
+        usleep(10000);
+    }
+    assert(missingPrompt.failure() == -EIO);
+    missingPrompt.stop();
+
+    evo::AudioRoute endedRoute;
+    Port endedPort;
+    endedRoute.enable(true);
+    endedRoute.tick(evo::monoMs(), endedPort);
+    table(endedRoute, {1});
+    endedRoute.tick(evo::monoMs(), endedPort);
+    evo::AudioPlayer endedPlayer;
+    assert(endedPlayer.startRouted(endedRoute, "test", "prompt", argv[1]));
+    evo::AudioPlayer::stream(8, 4, 0, true, &endedPlayer);
+    evo::AudioPlayer::data(8, 4, voice, sizeof(voice), 0, &endedPlayer);
+    waitRequest(endedRoute, endedPort, 2);
+    endedPlayer.endSession();
+    table(endedRoute, {1});
+    endedRoute.tick(evo::monoMs(), endedPort);
+    assert(endedPort.messages.back().function == 0xC03);  // no build after the session ended
+    endedPlayer.stop();
+    endedRoute.finish(endedPort);
     dlclose(lib);
     puts("PASS routed audio: FM prompt, call interruption, media and playback failure");
     return 0;

@@ -409,6 +409,17 @@ std::vector<uint8_t> buildCarServiceDiscovery(const uint8_t* base, size_t baseLe
     }
     if (!directAudio) {
         retypeGuidanceSink(sdr);
+    } else {
+        Bytes format, sink, service;
+        pb::appendUint(format, 1, 16000);
+        pb::appendUint(format, 2, 16);
+        pb::appendUint(format, 3, 1);
+        pb::appendUint(sink, 1, 1);  // PCM
+        pb::appendUint(sink, 2, kSystemAudio);
+        pb::appendMessage(sink, 3, format);
+        pb::appendUint(service, 1, channel::kSystemAudio);
+        pb::appendMessage(service, 3, sink);
+        pb::appendMessage(sdr, kServiceField, service);
     }
     return sdr;
 }

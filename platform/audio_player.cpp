@@ -12,11 +12,12 @@
 namespace evo {
 
 AudioPlayer::AudioPlayer()
-    : route_(nullptr), thread_(0), started_(false), quit_(false), inCall_(false), generation_(0), failure_(0) {
-    active_[0] = active_[1] = false;
-    seen_[0] = seen_[1] = false;
-    sessions_[0] = sessions_[1] = configs_[0] = configs_[1] = 0;
-    lastData_[0] = lastData_[1] = 0;
+    : route_(nullptr), thread_(0), started_(false), quit_(false), inCall_(false), promptOpen_(false), generation_(0),
+      failure_(0) {
+    for (unsigned i = 0; i < 3; ++i) {
+        active_[i] = seen_[i] = false;
+        sessions_[i] = configs_[i] = lastData_[i] = 0;
+    }
     pthread_mutex_init(&mu_, nullptr);
     pthread_cond_init(&cv_, nullptr);
 }
@@ -49,10 +50,14 @@ bool AudioPlayer::startRouted(AudioRoute& route, const char* mediaPcm, const cha
     if (!output_.open(mediaPcm, library)) {
         return false;
     }
-    if (!promptOutput_.open(promptPcm, library, 1)) {
+    if (!promptPcm || !*promptPcm || !library || !*library) {
+        ELOG("AudioPlayer", "missing prompt PCM or ALSA library");
         output_.close();
         return false;
     }
+    promptPcm_ = promptPcm;
+    library_ = library;
+    promptOpen_ = false;
     pthread_mutex_lock(&mu_);
     route_ = &route;
     pthread_mutex_unlock(&mu_);
@@ -90,13 +95,16 @@ void AudioPlayer::stop() {
         route_->request(0);
     }
     route_ = nullptr;
-    active_[0] = active_[1] = false;
-    seen_[0] = seen_[1] = false;
+    for (unsigned i = 0; i < 3; ++i) {
+        active_[i] = seen_[i] = false;
+    }
     mixer_.clearMedia();
     mixer_.clearSpeech();
+    mixer_.clearSystem();
     pthread_mutex_unlock(&mu_);
     output_.close();
     promptOutput_.close();
+    promptOpen_ = false;
 }
 
 void AudioPlayer::setCall(bool active) {
@@ -105,7 +113,10 @@ void AudioPlayer::setCall(bool active) {
         inCall_ = active;
         mixer_.clearMedia();
         mixer_.clearSpeech();
-        seen_[0] = seen_[1] = false;
+        mixer_.clearSystem();
+        for (unsigned i = 0; i < 3; ++i) {
+            seen_[i] = false;
+        }
         ++generation_;
         if (active && route_) {
             route_->prohibitRestore();
@@ -116,24 +127,44 @@ void AudioPlayer::setCall(bool active) {
     pthread_mutex_unlock(&mu_);
 }
 
+void AudioPlayer::endSession() {
+    pthread_mutex_lock(&mu_);
+    for (unsigned i = 0; i < 3; ++i) {
+        active_[i] = seen_[i] = false;
+    }
+    mixer_.clearMedia();
+    mixer_.clearSpeech();
+    mixer_.clearSystem();
+    ++generation_;
+    if (route_) {
+        route_->request(0);
+    }
+    pthread_cond_signal(&cv_);
+    pthread_mutex_unlock(&mu_);
+}
+
 void AudioPlayer::stream(uint8_t channel, uint32_t session, uint32_t config, bool started, void* user) {
     AudioPlayer* self = static_cast<AudioPlayer*>(user);
     if (!self || !aa::channel::isAudioSink(channel)) {
         ELOG("AudioPlayer", "invalid stream callback");
         return;
     }
-    const unsigned index = channel == aa::channel::kMediaAudio ? 1 : 0;
+    const unsigned index = aa::channel::audioIndex(channel);
     pthread_mutex_lock(&self->mu_);
     self->active_[index] = started;
     self->seen_[index] = false;
     self->sessions_[index] = session;
     self->configs_[index] = config;
-    if (index) {
-        self->mixer_.clearMedia();
-    } else {
-        self->mixer_.clearSpeech();
+    if (started || index == 1) {
+        if (index == 1) {
+            self->mixer_.clearMedia();
+        } else if (index == 2) {
+            self->mixer_.clearSystem();
+        } else {
+            self->mixer_.clearSpeech();
+        }
+        ++self->generation_;
     }
-    ++self->generation_;
     pthread_cond_signal(&self->cv_);
     pthread_mutex_unlock(&self->mu_);
 }
@@ -144,7 +175,7 @@ void AudioPlayer::data(uint8_t channel, uint32_t session, const uint8_t* pcm, si
         ELOG("AudioPlayer", "invalid PCM callback");
         return;
     }
-    const unsigned index = channel == aa::channel::kMediaAudio ? 1 : 0;
+    const unsigned index = aa::channel::audioIndex(channel);
     if (pthread_mutex_trylock(&self->mu_) != 0) {
         ELOG("AudioPlayer", "PCM dropped while playback buffer is busy");
         return;
@@ -154,8 +185,9 @@ void AudioPlayer::data(uint8_t channel, uint32_t session, const uint8_t* pcm, si
         return;
     }
     if (self->active_[index] && self->sessions_[index] == session) {
-        const bool ok =
-            index ? self->mixer_.pushMedia(pcm, bytes) : self->mixer_.pushSpeech(pcm, bytes, self->configs_[index]);
+        const bool ok = index == 1   ? self->mixer_.pushMedia(pcm, bytes)
+                        : index == 2 ? self->mixer_.pushSystem(pcm, bytes)
+                                     : self->mixer_.pushSpeech(pcm, bytes, self->configs_[index]);
         if (ok) {
             self->lastData_[index] = monoMs();
             self->seen_[index] = true;
@@ -181,6 +213,7 @@ void AudioPlayer::run() {
     uint32_t stalledSince = 0;
     bool stalled = false;
     uint16_t selected = 0;
+    bool granted = false;
     for (;;) {
         pthread_mutex_lock(&mu_);
         if (generation != generation_) {
@@ -188,12 +221,11 @@ void AudioPlayer::run() {
             generation = generation_;
             stalled = false;
             const bool quit = quit_;
-            const bool routed = route_ != nullptr;
             pthread_mutex_unlock(&mu_);
             if (quit) {
                 break;
             }
-            if (!output_.flush() || (routed && !promptOutput_.flush())) {
+            if (!output_.flush() || (promptOpen_ && !promptOutput_.flush())) {
                 failure_.store(-EIO);
                 break;
             }
@@ -203,11 +235,22 @@ void AudioPlayer::run() {
             const uint32_t now = monoMs();
             uint16_t wanted = 0;
             if (!inCall_) {
-                if (mixer_.mediaFrames() || (active_[1] && seen_[1] && now - lastData_[1] < 1000)) {
-                    wanted = 0x315;
-                } else if (mixer_.speechFrames() || (active_[0] && seen_[0] && now - lastData_[0] < 1000)) {
+                if (mixer_.speechFrames() || (active_[0] && seen_[0] && now - lastData_[0] < 300)) {
                     wanted = 0x31A;
+                } else if (mixer_.mediaFrames() || mixer_.systemFrames() ||
+                           (active_[1] && seen_[1] && now - lastData_[1] < 1000) ||
+                           (active_[2] && seen_[2] && now - lastData_[2] < 300)) {
+                    wanted = 0x315;
                 }
+            }
+            if (wanted == 0x31A && !promptOpen_) {
+                pthread_mutex_unlock(&mu_);
+                if (!promptOutput_.open(promptPcm_.c_str(), library_.c_str(), 1)) {
+                    failure_.store(-EIO);
+                    break;
+                }
+                promptOpen_ = true;
+                continue;
             }
             route_->request(wanted);
             if (route_->failure()) {
@@ -217,10 +260,11 @@ void AudioPlayer::run() {
             }
             if (selected != wanted) {
                 selected = wanted;
+                granted = false;
                 count = offset = 0;
                 stalled = false;
                 pthread_mutex_unlock(&mu_);
-                if (!output_.flush() || !promptOutput_.flush()) {
+                if (!output_.flush() || (promptOpen_ && !promptOutput_.flush())) {
                     failure_.store(-EIO);
                     break;
                 }
@@ -244,9 +288,20 @@ void AudioPlayer::run() {
                 }
                 continue;
             }
+            if (!granted) {
+                granted = true;
+                if (wanted == 0x315) {
+                    const size_t dropped = mixer_.trimMedia(9600);  // 200 ms at 48 kHz
+                    if (dropped) {
+                        ELOG("AudioPlayer", "trimmed %u stale media frames after route grant",
+                             static_cast<unsigned>(dropped));
+                    }
+                }
+            }
         }
         while (!quit_ && offset == count) {
-            count = mixer_.read(samples, 480, !route_ || selected == 0x315, true);
+            count = mixer_.read(samples, 480, !route_ || selected == 0x315, !route_ || selected == 0x31A,
+                                !route_ || selected == 0x315);
             offset = 0;
             if (count) {
                 if (route_ && selected == 0x31A) {
@@ -296,6 +351,9 @@ void AudioPlayer::run() {
             ELOG("AudioPlayer", "playback stopped: error %ld", written);
             break;
         }
+    }
+    if (route_) {
+        route_->request(0);
     }
 }
 

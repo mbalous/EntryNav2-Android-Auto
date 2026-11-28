@@ -334,7 +334,7 @@ int main(int argc, char** argv) {
     }
     evo::ServiceApp app(kAaPort, video, &quit);
     evo::VmostPeerPair mostPeers(app.audioRoute, app.kombiMost);
-    app.audioRoute.enable(usb && access(evo::contract::kUsbBluetoothAudio, F_OK) != 0);
+    app.audioRoute.enable(usb);
     app.videoConfig.setDisplay(display.canvasWidth, display.canvasHeight, display.width, display.height,
                                display.shownWidth, display.shownHeight);
     app.videoConfig.holdCloseFrames = !usb;  // pairs come from the Wi-Fi's bursts, not the cable
@@ -472,7 +472,7 @@ int main(int argc, char** argv) {
         if (!knob.start(input, evo::ServiceApp::knobEvent, &app)) {
             ELOG("Main", "controller unavailable for this run");
         }
-    } else if (usb && access(evo::contract::kUsbBluetoothAudio, F_OK) != 0) {
+    } else if (usb) {
         knob.setPeer(&mostPeers);
         if (!knob.start(input, nullptr, nullptr)) {
             ELOG("Main", "vMOST unavailable for direct audio");

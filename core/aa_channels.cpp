@@ -321,7 +321,7 @@ void AASession::onStart(uint8_t channel, const Message& message) {
             giveUp();
             return;
         }
-        const unsigned index = channel == channel::kMediaAudio ? 1 : 0;
+        const unsigned index = channel::audioIndex(channel);
         mediaSessions_[channel] = audioSession;
         audioConfig_[index] = config;
         audioActive_[index] = true;
@@ -331,7 +331,7 @@ void AASession::onStart(uint8_t channel, const Message& message) {
 
 void AASession::stopAudio(uint8_t channel) {
     flushAudioAcks(channel);
-    const unsigned index = channel == channel::kMediaAudio ? 1 : 0;
+    const unsigned index = channel::audioIndex(channel);
     if (audioActive_[index]) {
         audioActive_[index] = false;
         audioStream_.fn(channel, mediaSessions_[channel], audioConfig_[index], false, audioStream_.user);
@@ -350,12 +350,12 @@ void AASession::onMedia(uint8_t channel, uint16_t id, const Message& message) {
     }
     if (channel::isAudioSink(channel) && id == msg::kMediaData) {
         if (message.size() > kTimestampedHeader) {
-            const unsigned index = channel == channel::kMediaAudio ? 1 : 0;
+            const unsigned index = channel::audioIndex(channel);
             uint32_t& count = audioMessages_[index];
             ++count;
             if (count <= kAudioLoggedFirst || count % kAudioLogEvery == 0) {
                 printf("[AASession] audio %s frame #%u: %u bytes PCM, pts=%llu\n",
-                       channel == channel::kMediaAudio ? "media(ch9)" : "speech(ch8)", count,
+                       index == 1 ? "media(ch9)" : index == 2 ? "system(ch16)" : "guidance(ch8)", count,
                        static_cast<unsigned>(message.size() - kTimestampedHeader),
                        static_cast<unsigned long long>(bigEndian64(&message[kMessageIdSize])));
             }

@@ -108,6 +108,7 @@ void routes() {
     CHECK(routeOf(1, 0x8000) == Route::kSetup);
     CHECK(routeOf(8, 0x8001) == Route::kStart && routeOf(14, 0x8001) == Route::kStart);
     CHECK(routeOf(8, 0x8002) == Route::kAudioStop && routeOf(9, 0x8002) == Route::kAudioStop);
+    CHECK(routeOf(16, 0x8002) == Route::kAudioStop && routeOf(16, 0x0000) == Route::kMedia);
     CHECK(routeOf(3, 0x8002) == Route::kInputBinding && routeOf(5, 0x8002) == Route::kInputBinding);
     CHECK(routeOf(7, 0x8002) == Route::kInputBinding);
     CHECK(routeOf(2, 0x8002) == Route::kOther && routeOf(0, 0x8002) == Route::kControl);

@@ -37,7 +37,7 @@ using MicRequestCallback = void (*)(bool, void*);
 // Navigation status (channel 10, ids from 0x8000): the message id, then its body.
 using NavStatusCallback = void (*)(uint16_t, const uint8_t*, size_t, void*);
 // PCM and stream lifecycle on the session thread. The receiver must copy data and return without blocking.
-// Channel 8: mono S16LE, config 0 = 16 kHz, 1 = 48 kHz. Channel 9: stereo S16LE, config 0 = 48 kHz.
+// Channel 8: mono 16/48 kHz; channel 9: stereo 48 kHz; channel 16: mono 16 kHz. All S16LE.
 using AudioDataCallback = void (*)(uint8_t, uint32_t, const uint8_t*, size_t, uint64_t, void*);
 using AudioStreamCallback = void (*)(uint8_t, uint32_t, uint32_t, bool, void*);
 
@@ -216,14 +216,14 @@ private:
     bool sendBroken_;              // a send failed: nothing more goes out, the session ends (sendExactly)
     uint32_t mediaSessions_[256];  // per channel, the session id of its start indication, echoed in our acks
     uint32_t mediaMessages_;       // media messages received, every channel
-    uint32_t audioMessages_[2];    // guidance (8), media (9)
-    bool audioActive_[2];
-    uint32_t audioConfig_[2];
+    uint32_t audioMessages_[3];  // guidance, media, system
+    bool audioActive_[3];
+    uint32_t audioConfig_[3];
     struct AudioAck {
         uint32_t session;
         uint64_t dueUs;
     };
-    std::deque<AudioAck> audioAcks_[2];
+    std::deque<AudioAck> audioAcks_[3];
     uint32_t microphoneChunks_;  // sent since the phone opened the microphone
     // Log throttles, per session.
     unsigned framesSeen_[256];

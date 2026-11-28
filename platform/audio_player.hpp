@@ -9,6 +9,7 @@
 #include <stdint.h>
 
 #include <atomic>
+#include <string>
 
 #include "audio_mixer.hpp"
 #include "audio_output.hpp"
@@ -24,11 +25,12 @@ public:
     AudioPlayer(const AudioPlayer&) = delete;
     AudioPlayer& operator=(const AudioPlayer&) = delete;
 
-    // Called before session discovery. False leaves the caller free to select Bluetooth instead.
+    // Called before session discovery. False means direct playback is unavailable.
     bool start(const char* pcm, const char* library = "libasound.so.2");
     bool startRouted(AudioRoute& route, const char* mediaPcm, const char* promptPcm,
                      const char* library = "libasound.so.2");
     void stop();
+    void endSession();
     int failure() const { return failure_.load(); }
     void setCall(bool active);
 
@@ -45,11 +47,12 @@ private:
     AudioOutput promptOutput_;
     AudioMixer mixer_;
     AudioRoute* route_;
+    std::string promptPcm_, library_;
     pthread_mutex_t mu_;
     pthread_cond_t cv_;
     pthread_t thread_;
-    bool started_, quit_, active_[2], inCall_, seen_[2];
-    uint32_t sessions_[2], configs_[2], generation_, lastData_[2];
+    bool started_, quit_, active_[3], inCall_, seen_[3], promptOpen_;
+    uint32_t sessions_[3], configs_[3], generation_, lastData_[3];
     std::atomic<int> failure_;
 };
 

@@ -24,9 +24,16 @@ const uint8_t kMediaAudio = 9;  // removed from the discovery: media plays over 
 const uint8_t kNavigation = 10;
 const uint8_t kMediaStatus = 12;
 const uint8_t kMicrophone = 14;
+const uint8_t kSystemAudio = 16;
 
 inline bool isAudioSink(unsigned ch) {
-    return ch == kGuidanceAudio || ch == kMediaAudio;
+    return ch == kGuidanceAudio || ch == kMediaAudio || ch == kSystemAudio;
+}
+inline unsigned audioIndex(unsigned ch) {
+    return ch == kMediaAudio ? 1 : ch == kSystemAudio ? 2 : 0;
+}
+inline uint8_t audioChannel(unsigned index) {
+    return index == 1 ? kMediaAudio : index == 2 ? kSystemAudio : kGuidanceAudio;
 }
 // The streams the phone sends the car, where it holds at most kMaxUnacked media messages without an ack: the media
 // sinks of the service discovery.

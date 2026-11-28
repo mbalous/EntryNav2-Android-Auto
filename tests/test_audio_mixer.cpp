@@ -37,6 +37,14 @@ int main() {
     std::vector<int16_t> rest(evo::AudioMixer::kCapacityFrames * 2);
     assert(mixer.read(rest.data(), evo::AudioMixer::kCapacityFrames) == evo::AudioMixer::kCapacityFrames - 1);
     assert(rest[(evo::AudioMixer::kCapacityFrames - 2) * 2] == 2);
+    assert(mixer.pushMedia(music, sizeof(music)));
+    assert(mixer.trimMedia(2) == 2 && mixer.mediaFrames() == 2 && mixer.trimMedia(2) == 0);
+    assert(mixer.pushSystem(speech, sizeof(speech)));
+    assert(mixer.read(out, 3, true, false, true) == 3);
+    assert(out[0] == 1300 && out[1] == 700);
+    assert(out[4] == 1000 && out[5] == 1000);
+    mixer.clearSystem();
+    assert(mixer.read(out, 1) == 0);
     puts("PASS audio mixer: bounds, formats, voice ducking, clipping and stream clear");
     return 0;
 }

@@ -163,11 +163,27 @@ static void usbAudioFailure(const char* library) {
         usleep(10000);
     }
     app.session.stop();
-    assert(!app.session.isActive() && app.audioFallback && !app.directAudio && !app.session.phoneSaidGoodbye());
+    assert(!app.session.isActive() && app.audioBlocked && !app.directAudio && !app.session.phoneSaidGoodbye());
     app.audioPlayer.stop();
     close(pair[1]);
     dlclose(fake);
-    puts("PASS USB audio failure: interrupted session, sticky Bluetooth fallback");
+    puts("PASS USB audio failure: interrupted session, no playback fallback");
+}
+
+static void usbAudioUnavailable() {
+    evo::ServiceApp app(50000, false, &quitFlag);
+    app.markReady();
+    app.audioRoute.enable(true);
+    app.audioRoute.connectionLost();
+    int pair[2];
+    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
+    app.usbPhoneReady(pair[0]);
+    assert(app.audioBlocked && !app.directAudio && !app.session.isActive());
+    close(pair[1]);
+    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
+    app.usbPhoneReady(pair[0]);
+    assert(app.audioBlocked && !app.session.isActive());
+    close(pair[1]);
 }
 
 class AudioGatePort : public evo::VmostPort {
@@ -199,11 +215,16 @@ static void audioGateResult(evo::AudioRoute& route, AudioGatePort& port) {
 struct AudioGateConnection {
     evo::ServiceApp* app;
     int fd;
+    bool usb;
 };
 
 static void* audioGateConnect(void* user) {
     AudioGateConnection* connection = static_cast<AudioGateConnection*>(user);
-    connection->app->usbPhoneReady(connection->fd);
+    if (connection->usb) {
+        connection->app->usbPhoneReady(connection->fd);
+    } else {
+        evo::ServiceApp::connected(connection->fd, connection->app);
+    }
     return nullptr;
 }
 
@@ -211,7 +232,6 @@ static void usbAudioCleanupGate() {
     evo::ServiceApp app(50000, false, &quitFlag);
     AudioGatePort port;
     app.markReady();
-    app.audioFallback = true;
     app.audioRoute.enable(true);
     const uint32_t now = evo::monoMs();
     app.audioRoute.tick(now, port);
@@ -231,7 +251,7 @@ static void usbAudioCleanupGate() {
     app.audioRoute.request(0);
     int pair[2];
     assert(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
-    AudioGateConnection connection = {&app, pair[0]};
+    AudioGateConnection connection = {&app, pair[0], false};
     pthread_t thread;
     assert(pthread_create(&thread, nullptr, audioGateConnect, &connection) == 0);
     for (unsigned i = 0; i < 200 && !app.projectionBusy(); ++i) {
@@ -252,6 +272,7 @@ static void usbAudioCleanupGate() {
     app.session.stop();
     close(pair[1]);
 
+    app.audioRoute.enable(true);
     app.audioRoute.request(0x315);
     app.audioRoute.tick(now + 1200, port);
     audioGateTable(app.audioRoute, false);
@@ -260,6 +281,7 @@ static void usbAudioCleanupGate() {
     app.audioRouteUsed = true;
     assert(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
     connection.fd = pair[0];
+    connection.usb = true;
     assert(pthread_create(&thread, nullptr, audioGateConnect, &connection) == 0);
     for (unsigned i = 0; i < 200 && !app.projectionBusy(); ++i) {
         usleep(10000);
@@ -579,5 +601,6 @@ int main() {
     if (audioLibrary) {
         usbAudioFailure(audioLibrary);
     }
+    usbAudioUnavailable();
     usbAudioCleanupGate();
 }
