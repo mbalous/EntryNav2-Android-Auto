@@ -243,14 +243,16 @@ private:
         delete device;
         if (!done) {
             if (why == ENODEV || (!opened && why == ENOENT)) {
-                ELOG("UsbLoop", "device on %s (bus %u, address %u) disappeared during reset: rescanning",
-                     phone.port.c_str(), phone.bus, phone.address);
+                ELOG("UsbLoop", "device on %s (bus %u, address %u) disappeared during reset (errno %d): rescanning",
+                     phone.port.c_str(), phone.bus, phone.address, why);
                 stale_[phone.port] = phone.address;
                 return true;
             }
             ++c.resets;
-            ELOG("UsbLoop", "phone on %s cannot be reset (%s): unplug it and plug it again", phone.port.c_str(),
-                 strerror(why));
+            ELOG("UsbLoop",
+                 "phone on %s (bus %u, address %u) cannot be reset (errno %d: %s): unplug it and plug "
+                 "it again",
+                 phone.port.c_str(), phone.bus, phone.address, why, strerror(why));
             leaveAlone(phone);
             return false;
         }
