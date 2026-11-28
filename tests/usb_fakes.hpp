@@ -130,6 +130,7 @@ struct Phone {
     bool android;    // answers the accessory protocol request
     bool held;       // another program holds interface 0 (EBUSY)
     int claimErrno;  // non-zero: claimInterface fails with this errno (overrides held)
+    int readStatus;
     bool unplugged;  // the device left: transfers never come back
     bool stuckOut;   // takes no data
     bool staysPut;   // takes the request to start as an accessory, and never becomes one
@@ -151,6 +152,7 @@ struct Phone {
           android(true),
           held(false),
           claimErrno(0),
+          readStatus(0),
           unplugged(false),
           stuckOut(false),
           staysPut(false),
@@ -210,6 +212,11 @@ struct Phone {
     std::vector<std::vector<uint8_t>> received() {
         Lock lock(mu);
         return fromCar;
+    }
+    void failRead(int status) {
+        Lock lock(mu);
+        readStatus = status;
+        notify();
     }
 };
 
@@ -315,6 +322,12 @@ public:
                 transfer->status = -ENOENT;
                 transfer->done = 0;
             } else if (transfer->endpoint & 0x80) {
+                if (phone_.readStatus) {
+                    transfer->status = phone_.readStatus;
+                    transfer->done = 0;
+                    pending_.erase(pending_.begin() + i);
+                    return transfer;
+                }
                 if (phone_.toCar.empty()) {
                     continue;
                 }

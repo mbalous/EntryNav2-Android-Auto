@@ -125,8 +125,29 @@ void phoneUnplugged() {
     link.phone.say(Bytes(10, 1));
     CHECK(link.sessionReads(10).size() == 10);
     link.phone.set(&fake::Phone::unplugged, true);
-    CHECK(link.sessionSeesEnd() && link.finished() && link.bridge->phoneLeft());
+    CHECK(link.sessionSeesEnd() && link.finished() && link.bridge->phoneLeft() && link.bridge->phoneGone());
     CHECK(link.phone.count(&fake::Phone::releases) == 1);
+}
+
+void readFailureIsNotDisappearance() {
+    FILE* log = tmpfile();
+    CHECK(log != nullptr);
+    fflush(stdout);
+    const int saved = dup(STDOUT_FILENO);
+    CHECK(saved >= 0 && dup2(fileno(log), STDOUT_FILENO) >= 0);
+    {
+        Link link;
+        link.phone.failRead(-EIO);
+        CHECK(link.sessionSeesEnd() && link.finished() && link.bridge->phoneLeft() && !link.bridge->phoneGone());
+    }
+    fflush(stdout);
+    CHECK(dup2(saved, STDOUT_FILENO) >= 0);
+    close(saved);
+    rewind(log);
+    char text[1024] = "";
+    CHECK(fread(text, 1, sizeof(text) - 1, log) > 0);
+    CHECK(strstr(text, "read endpoint 0x81 completion status -5") != nullptr);
+    fclose(log);
 }
 
 void sessionCloses() {
@@ -179,6 +200,7 @@ int main() {
     fromThePhone();
     slowSession();
     phoneUnplugged();
+    readFailureIsNotDisappearance();
     sessionCloses();
     stopped();
     phoneTakesNothing();
