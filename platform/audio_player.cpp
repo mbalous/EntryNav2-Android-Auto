@@ -241,9 +241,10 @@ void AudioPlayer::run() {
             const uint32_t now = monoMs();
             uint16_t wanted = 0;
             if (!inCall_) {
-                if (mixer_.speechFrames() || (active_[0] && seen_[0] && now - lastData_[0] < 300)) {
+                if (mixer_.speechFrames() || (selected == 0x31A && offset < count) ||
+                    (active_[0] && seen_[0] && now - lastData_[0] < 300)) {
                     wanted = 0x31A;
-                } else if (mixer_.mediaFrames() || mixer_.systemFrames() ||
+                } else if (mixer_.mediaFrames() || mixer_.systemFrames() || (selected == 0x315 && offset < count) ||
                            (active_[1] && seen_[1] && now - lastData_[1] < 1000) ||
                            (active_[2] && seen_[2] && now - lastData_[2] < 300)) {
                     wanted = 0x315;

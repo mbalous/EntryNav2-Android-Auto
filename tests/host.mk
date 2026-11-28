@@ -66,7 +66,8 @@ $(eval $(call host-test,audio-probe,platform/audio_probe.cpp platform/vmost_clie
 $(eval $(call host-test,audio-route,platform/audio_route.cpp platform/vmost_client.cpp,,-ldl))
 $(eval $(call host-test,audio-mixer))
 $(eval $(call host-test,audio-output,platform/audio_output.cpp,,-ldl))
-$(eval $(call host-test,audio-player,platform/audio_player.cpp platform/audio_output.cpp,,-ldl))
+$(eval $(call host-test,audio-player,platform/audio_player.cpp platform/audio_output.cpp \
+        platform/audio_route.cpp platform/vmost_client.cpp,,-ldl))
 $(eval $(call host-test,routed-audio,platform/audio_player.cpp platform/audio_output.cpp \
         platform/audio_route.cpp platform/vmost_client.cpp,,-ldl))
 $(eval $(call host-test,kombi-phone,platform/kombi_phone.cpp))
