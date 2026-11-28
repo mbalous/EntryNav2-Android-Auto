@@ -6,7 +6,8 @@ faire d'Android Auto sans fil, ou quand le Wi-Fi de la voiture rame. L'état des
 
 Avec le câble, l'image, les commandes, le micro, le GPS et le son Android Auto passent par l'USB. La musique et les
 sons système utilisent la sortie ALSA `entertainment` et la route `0x315` ; le guidage utilise `carplay_alt` et
-`0x31a`, même pendant la musique. Ces paires ont été rapportées audibles sur un autre EntryNav2 (BMW X1 F48,
+`0x31a`. Le service bascule entre ces routes : la musique et le guidage ne sont pas encore joués simultanément.
+Ces paires ont été rapportées audibles sur un autre EntryNav2 (BMW X1 F48,
 [Jiraiya43/EntryNav2-Android-Auto#143](https://github.com/Jiraiya43/EntryNav2-Android-Auto/pull/143)), pas sur toutes
 les variantes. Elles ne sont pas les identifiants `0x1d0` et A2I d'un NBT EVO QNX.
 Le service essaie actuellement ce profil sans reconnaître la version de l'unité : sa compatibilité avec une autre
