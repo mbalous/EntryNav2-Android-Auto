@@ -1167,12 +1167,11 @@ std::string directAudioSession() {
     phone.headUnitPings(30, false);
     const std::vector<std::string> events = takeEvents();
     const std::vector<std::string> expected = {
-        "audio stream ch=8 session=7 config=1 start=1",  "audio data ch=8 session=7 pts=3 1122",
-        "audio stream ch=8 session=7 config=1 start=0",  "audio stream ch=8 session=9 config=0 start=1",
-        "audio stream ch=9 session=11 config=0 start=1", "audio data ch=9 session=11 pts=4 01020304",
+        "audio stream ch=8 session=7 config=1 start=1",   "audio data ch=8 session=7 pts=3 1122",
+        "audio stream ch=8 session=7 config=1 start=0",   "audio stream ch=8 session=9 config=0 start=1",
+        "audio stream ch=9 session=11 config=0 start=1",  "audio data ch=9 session=11 pts=4 01020304",
         "audio stream ch=16 session=12 config=0 start=1", "audio data ch=16 session=12 pts=7 3344",
-        "audio stream ch=16 session=12 config=0 start=0",
-        "audio stream ch=8 session=9 config=0 start=0",
+        "audio stream ch=16 session=12 config=0 start=0", "audio stream ch=8 session=9 config=0 start=0",
     };
     if (events != expected) {
         return "unexpected audio start/data/stop callbacks";

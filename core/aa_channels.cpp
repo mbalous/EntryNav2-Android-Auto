@@ -355,8 +355,10 @@ void AASession::onMedia(uint8_t channel, uint16_t id, const Message& message) {
             ++count;
             if (count <= kAudioLoggedFirst || count % kAudioLogEvery == 0) {
                 printf("[AASession] audio %s frame #%u: %u bytes PCM, pts=%llu\n",
-                       index == 1 ? "media(ch9)" : index == 2 ? "system(ch16)" : "guidance(ch8)", count,
-                       static_cast<unsigned>(message.size() - kTimestampedHeader),
+                       index == 1   ? "media(ch9)"
+                       : index == 2 ? "system(ch16)"
+                                    : "guidance(ch8)",
+                       count, static_cast<unsigned>(message.size() - kTimestampedHeader),
                        static_cast<unsigned long long>(bigEndian64(&message[kMessageIdSize])));
             }
             const size_t pcmSize = message.size() - kTimestampedHeader;

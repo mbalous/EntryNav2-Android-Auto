@@ -41,9 +41,7 @@ public:
         return true;
     }
 
-    bool pushSpeech(const uint8_t* pcm, size_t bytes, unsigned config) {
-        return pushMono(speech_, pcm, bytes, config);
-    }
+    bool pushSpeech(const uint8_t* pcm, size_t bytes, unsigned config) { return pushMono(speech_, pcm, bytes, config); }
 
     bool pushSystem(const uint8_t* pcm, size_t bytes) { return pushMono(system_, pcm, bytes, 0); }
 

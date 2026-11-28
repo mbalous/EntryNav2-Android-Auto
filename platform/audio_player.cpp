@@ -12,7 +12,13 @@
 namespace evo {
 
 AudioPlayer::AudioPlayer()
-    : route_(nullptr), thread_(0), started_(false), quit_(false), inCall_(false), promptOpen_(false), generation_(0),
+    : route_(nullptr),
+      thread_(0),
+      started_(false),
+      quit_(false),
+      inCall_(false),
+      promptOpen_(false),
+      generation_(0),
       failure_(0) {
     for (unsigned i = 0; i < 3; ++i) {
         active_[i] = seen_[i] = false;

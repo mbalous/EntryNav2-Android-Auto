@@ -216,7 +216,7 @@ private:
     bool sendBroken_;              // a send failed: nothing more goes out, the session ends (sendExactly)
     uint32_t mediaSessions_[256];  // per channel, the session id of its start indication, echoed in our acks
     uint32_t mediaMessages_;       // media messages received, every channel
-    uint32_t audioMessages_[3];  // guidance, media, system
+    uint32_t audioMessages_[3];    // guidance, media, system
     bool audioActive_[3];
     uint32_t audioConfig_[3];
     struct AudioAck {
