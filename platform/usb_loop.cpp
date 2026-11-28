@@ -111,6 +111,13 @@ private:
         for (size_t i = 0; i < phones.size(); ++i) {
             if (!leftAlone(phones[i])) {
                 noteEmpty(false);
+                const std::map<std::string, unsigned>::iterator stale = stale_.find(phones[i].port);
+                if (stale != stale_.end()) {
+                    if (stale->second == phones[i].address) {
+                        continue;
+                    }
+                    stale_.erase(stale);
+                }
                 return phones[i].accessory ? useAccessory(phones[i]) : askPhone(phones[i]);
             }
         }
@@ -142,6 +149,14 @@ private:
 
     // A device that was unplugged, or came back as another one, may be looked at again.
     void forgetGone() {
+        for (std::map<std::string, unsigned>::iterator it = stale_.begin(); it != stale_.end();) {
+            UsbPhone now;
+            if (!readUsbDevice(setup_.sysfs, it->first, now) || now.address != it->second) {
+                stale_.erase(it++);
+            } else {
+                ++it;
+            }
+        }
         for (std::map<std::string, unsigned>::iterator it = leftAlone_.begin(); it != leftAlone_.end();) {
             UsbPhone now;
             if (!readUsbDevice(setup_.sysfs, it->first, now) || now.address != it->second) {
@@ -246,17 +261,27 @@ private:
             leaveAlone(phone);
             return false;
         }
-        ++c.resets;
         UsbDevice* device = setup_.open(phone.bus, phone.address);
+        const bool opened = device != nullptr;
         const bool done = device && device->reset();
         const int why = errno;
         delete device;
         if (!done) {
-            ELOG("UsbLoop", "phone on %s cannot be reset (%s): unplug it and plug it again", phone.port.c_str(),
-                 strerror(why));
+            if (why == ENODEV || (!opened && why == ENOENT)) {
+                ELOG("UsbLoop", "device on %s (bus %u, address %u) disappeared during reset (errno %d): rescanning",
+                     phone.port.c_str(), phone.bus, phone.address, why);
+                stale_[phone.port] = phone.address;
+                return true;
+            }
+            ++c.resets;
+            ELOG("UsbLoop",
+                 "phone on %s (bus %u, address %u) cannot be reset (errno %d: %s): unplug it and plug "
+                 "it again",
+                 phone.port.c_str(), phone.bus, phone.address, why, strerror(why));
             leaveAlone(phone);
             return false;
         }
+        ++c.resets;
         ELOG("UsbLoop", "phone on %s was left in accessory mode: reset %u of %u, then it is asked again",
              phone.port.c_str(), c.resets, kMaxResets);
         ours_.insert(phone.port);  // whatever comes back on this port is fresh
@@ -396,6 +421,7 @@ private:
     };
 
     std::set<std::string> ours_;                 // ports whose accessory this loop made, or reset
+    std::map<std::string, unsigned> stale_;      // vanished addresses still visible in sysfs
     std::map<std::string, unsigned> leftAlone_;  // port and address of the devices not to touch again
     std::map<std::string, Unanswered> unanswered_;
     std::map<std::string, PortCounts> counts_;
