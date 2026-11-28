@@ -14,8 +14,13 @@ namespace {
 
 std::vector<fake::Phone*> g_phones;
 std::atomic<unsigned> g_refused(0);  // opens of a device that is no phone of the test
+std::atomic<bool> g_missingNode(false);
 
 evo::UsbDevice* openFake(unsigned bus, unsigned address) {
+    if (g_missingNode.exchange(false)) {
+        errno = ENOENT;
+        return nullptr;
+    }
     for (size_t i = 0; i < g_phones.size(); ++i) {
         if (g_phones[i]->busNumber == bus && g_phones[i]->address == address) {
             return new fake::Device(*g_phones[i]);
@@ -239,6 +244,52 @@ void heldInterface() {
     }
 }
 
+void resetAddressDisappears() {
+    fake::Bus bus;
+    fake::Phone phone;
+    phone.held = true;
+    phone.resetGoneAt = 2;
+    phone.resetGoneReenumerates = true;
+    g_phones.assign(1, &phone);
+    phone.plug(bus, "1-1");
+    Run run(bus);
+    CHECK(run.handed(1));
+    CHECK(phone.count(&fake::Phone::resets) == 2 && phone.count(&fake::Phone::started) == 3);
+    run.end();
+}
+
+void staleAddressIsNotRetried() {
+    fake::Bus bus;
+    fake::Phone phone;
+    phone.resetGoneAt = 1;
+    g_phones.assign(1, &phone);
+    phone.plug(bus, "1-1", true);
+    Run run(bus);
+    CHECK(fake::within(2000, [&]() { return phone.count(&fake::Phone::resets) == 1; }));
+    usleep(1000000);
+    CHECK(phone.count(&fake::Phone::resets) == 1 && phone.count(&fake::Phone::opens) == 1);
+    phone.address = 40;
+    phone.plug(bus, "1-1");
+    CHECK(run.handed(1));
+    run.end();
+}
+
+void missingUsbfsNode() {
+    fake::Bus bus;
+    fake::Phone phone;
+    g_phones.assign(1, &phone);
+    phone.plug(bus, "1-1", true);
+    g_missingNode = true;
+    Run run(bus);
+    usleep(700000);
+    CHECK(phone.count(&fake::Phone::opens) == 0 && run.host.handed == 0);
+    phone.address = 40;
+    phone.plug(bus, "1-1", true);
+    CHECK(run.handed(1));
+    CHECK(phone.count(&fake::Phone::resets) == 1);
+    run.end();
+}
+
 // A phone that takes the request to start as an accessory but never becomes one: asked 5 times, then left alone until
 // it is plugged in again, without a reset. Before, it was asked again after each wait, for ever.
 void neverSwitches() {
@@ -334,6 +385,9 @@ int main() {
     probeRetriesResetOnUnplug();
     onePortOnly();
     heldInterface();
+    resetAddressDisappears();
+    staleAddressIsNotRetried();
+    missingUsbfsNode();
     neverSwitches();
     quickReplugAfterResetLimit();
     resetLimitIsPerPort();
