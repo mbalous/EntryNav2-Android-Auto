@@ -262,12 +262,58 @@ void onMic(bool open, void*) {
 void onNav(uint16_t id, const uint8_t* body, size_t len, void*) {
     event(format("nav %04x ", id) + (len ? hex(body, len) : std::string("-")));
 }
-void onAudioData(uint8_t channel, uint32_t session, const uint8_t* pcm, size_t len, uint64_t pts, void*) {
+struct FakeAudio {
+    pthread_mutex_t mutex;
+    uint64_t submitted[3], released[3];
+    uint32_t configs[3];
+    bool automatic;
+
+    FakeAudio() : submitted{}, released{}, configs{}, automatic(true) { pthread_mutex_init(&mutex, nullptr); }
+    ~FakeAudio() { pthread_mutex_destroy(&mutex); }
+    void hold() {
+        pthread_mutex_lock(&mutex);
+        automatic = false;
+        pthread_mutex_unlock(&mutex);
+    }
+    void release(unsigned index, uint64_t frames) {
+        pthread_mutex_lock(&mutex);
+        released[index] += frames;
+        pthread_mutex_unlock(&mutex);
+    }
+};
+
+unsigned audioIndex(uint8_t channel) {
+    return channel == 9 ? 1 : channel == 16 ? 2 : 0;
+}
+
+uint64_t onAudioData(uint8_t channel, uint32_t session, const uint8_t* pcm, size_t len, uint64_t pts, void* user) {
     event(format("audio data ch=%u session=%u pts=%llu ", channel, session, static_cast<unsigned long long>(pts)) +
           hex(pcm, len));
+    FakeAudio& audio = *static_cast<FakeAudio*>(user);
+    const unsigned index = audioIndex(channel);
+    pthread_mutex_lock(&audio.mutex);
+    const uint64_t frames = index == 1 ? len / 4 : index == 0 && audio.configs[index] == 1 ? len / 2 : (len / 2) * 3;
+    audio.submitted[index] += frames;
+    const uint64_t marker = audio.submitted[index];
+    if (audio.automatic) {
+        audio.released[index] = marker;
+    }
+    pthread_mutex_unlock(&audio.mutex);
+    return marker;
 }
-void onAudioStream(uint8_t channel, uint32_t session, uint32_t config, bool started, void*) {
+void onAudioStream(uint8_t channel, uint32_t session, uint32_t config, bool started, void* user) {
+    FakeAudio& audio = *static_cast<FakeAudio*>(user);
+    pthread_mutex_lock(&audio.mutex);
+    audio.configs[audioIndex(channel)] = config;
+    pthread_mutex_unlock(&audio.mutex);
     event(format("audio stream ch=%u session=%u config=%u start=%d", channel, session, config, started ? 1 : 0));
+}
+uint64_t onAudioProgress(uint8_t channel, void* user) {
+    FakeAudio& audio = *static_cast<FakeAudio*>(user);
+    pthread_mutex_lock(&audio.mutex);
+    const uint64_t progress = audio.released[audioIndex(channel)];
+    pthread_mutex_unlock(&audio.mutex);
+    return progress;
 }
 
 // The golden was recorded on an M340i of 2019: the model and year come from a vehicle file, as on that car.
@@ -610,9 +656,10 @@ struct TestClock {
 // One session on a fresh socketpair, the phone end for the test.
 struct Link {
     aa::AASession session;
+    FakeAudio audio;
     int phoneFd;
     Link(bool touch, TestClock* clock) : Link(touch, false, clock) {}
-    explicit Link(bool touch = true, bool audio = false, TestClock* clock = nullptr)
+    explicit Link(bool touch = true, bool directAudio = false, TestClock* clock = nullptr)
         : session(clock ? TestClock::now : nullptr, clock), phoneFd(-1) {
         int fds[2];
         if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0) {
@@ -620,7 +667,7 @@ struct Link {
             exit(1);
         }
         watch(session, touch);
-        if (audio && !session.setAudioCallbacks(onAudioData, onAudioStream)) {
+        if (directAudio && !session.setAudioCallbacks(onAudioData, onAudioStream, onAudioProgress, &audio)) {
             fprintf(stderr, "FAIL audio callbacks\n");
             exit(1);
         }
@@ -1201,23 +1248,49 @@ std::string pacedAudioAcks() {
     Phone phone(link.phoneFd, log);
     phone.handshake();
     phone.discover();
+    link.audio.hold();
     phone.send(9, kSealed, bytes({0x80, 0x01, 0x08, 0x05}));
     Bytes pcm(57600, 0);  // 300 ms of stereo 48 kHz S16LE
     phone.send(9, kSealed, bytes({0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, 1}) + pcm);
+    phone.send(9, kSealed, bytes({0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, 2}) + pcm);
     phone.settle();
     const std::string ack = "hu ch=9 fl=0b 8004 08051001";
-    if (std::find(log.begin(), log.end(), ack) != log.end()) {
-        return "music was acknowledged before its playback duration";
+    phone.headUnitPings(350, false);
+    if (std::count(log.begin(), log.end(), ack) != 0) {
+        return "music was acknowledged without queue progress";
     }
-    phone.headUnitPings(450, false);
+    link.audio.release(1, 7200);
+    phone.headUnitPings(100, false);
+    if (std::count(log.begin(), log.end(), ack) != 0) {
+        return "partial queue progress acknowledged an incomplete packet";
+    }
+    link.audio.release(1, 7200);
+    phone.headUnitPings(100, false);
     if (std::count(log.begin(), log.end(), ack) != 1) {
-        return "paced music ack was not sent";
+        return "queue progress did not release exactly one music ack";
     }
-    phone.send(9, kSealed, bytes({0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, 2}) + pcm);
     phone.send(9, kSealed, bytes({0x80, 0x02}));
     phone.settle();
     if (std::count(log.begin(), log.end(), ack) != 2) {
         return "STOP did not flush the pending ack with its original session id";
+    }
+    phone.send(9, kSealed, bytes({0x80, 0x01, 0x08, 0x06}));
+    phone.send(9, kSealed, bytes({0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, 3}) + pcm);
+    phone.settle();
+    link.audio.release(1, 14400);  // progress from the stopped stream must not acknowledge the new stream
+    phone.headUnitPings(100, false);
+    const std::string nextAck = "hu ch=9 fl=0b 8004 08061001";
+    if (std::count(log.begin(), log.end(), nextAck) != 0) {
+        return "stale queue progress acknowledged a new stream";
+    }
+    phone.headUnitPings(1100, false);
+    if (std::count(log.begin(), log.end(), nextAck) != 1) {
+        return "stalled audio ack did not time out exactly once";
+    }
+    link.audio.release(1, 14400);
+    phone.headUnitPings(100, false);
+    if (std::count(log.begin(), log.end(), nextAck) != 1) {
+        return "late queue progress duplicated an ack";
     }
     phone.leave();
     if (!waitEnded(link.session)) {

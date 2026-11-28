@@ -175,6 +175,55 @@ int main(int argc, char** argv) {
     assert(endedPort.messages.back().function == 0xC03);  // no build after the session ended
     endedPlayer.stop();
     endedRoute.finish(endedPort);
+
+    evo::AudioRoute delayedRoute;
+    Port delayedPort;
+    delayedRoute.enable(true);
+    delayedRoute.tick(evo::monoMs(), delayedPort);
+    table(delayedRoute, {1});
+    delayedRoute.tick(evo::monoMs(), delayedPort);
+    evo::AudioPlayer delayed;
+    assert(delayed.startRouted(delayedRoute, "test", "prompt", argv[1]));
+    evo::AudioPlayer::stream(9, 5, 0, true, &delayed);
+    std::vector<uint8_t> buffered(12000 * 4, 0);
+    uint64_t marker = 0;
+    for (unsigned i = 0; i < 200 && !marker; ++i) {
+        marker = evo::AudioPlayer::data(9, 5, buffered.data(), buffered.size(), 0, &delayed);
+        if (!marker) {
+            usleep(10000);
+        }
+    }
+    assert(marker == 12000);
+    waitRequest(delayedRoute, delayedPort, 2);
+    assert(evo::AudioPlayer::progress(9, &delayed) == 0);  // no grant, no playout
+    table(delayedRoute, {1});
+    delayedRoute.tick(evo::monoMs(), delayedPort);
+    assert(delayedPort.messages.back().function == 0x53);
+    answer(delayedRoute, delayedPort.messages.back());
+    delayedRoute.tick(evo::monoMs(), delayedPort);
+    table(delayedRoute, {0x315});
+    delayedRoute.tick(evo::monoMs(), delayedPort);
+    uint64_t progress = 0;
+    for (unsigned i = 0; i < 200 && progress < 2400; ++i) {
+        progress = evo::AudioPlayer::progress(9, &delayed);
+        if (progress < 2400) {
+            usleep(10000);
+        }
+    }
+    assert(progress >= 2400 && progress <= marker);  // trim to 200 ms counts as discarded progress
+    delayed.stop();
+    delayedRoute.tick(evo::monoMs() + 1200, delayedPort);
+    table(delayedRoute, {0x315});
+    delayedRoute.tick(evo::monoMs() + 1201, delayedPort);
+    assert(delayedPort.messages.back().function == 0x54);
+    answer(delayedRoute, delayedPort.messages.back());
+    delayedRoute.tick(evo::monoMs() + 1202, delayedPort);
+    table(delayedRoute, {});
+    delayedRoute.tick(evo::monoMs() + 1203, delayedPort);
+    assert(delayedPort.messages.back().function == 0x53);
+    answer(delayedRoute, delayedPort.messages.back());
+    delayedRoute.tick(evo::monoMs() + 1204, delayedPort);
+    delayedRoute.finish(delayedPort);
     dlclose(lib);
     puts("PASS routed audio: FM prompt, call interruption, media and playback failure");
     return 0;

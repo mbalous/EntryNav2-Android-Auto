@@ -12,6 +12,10 @@ les variantes. Elles ne sont pas les identifiants `0x1d0` et A2I d'un NBT EVO QN
 Le service essaie actuellement ce profil sans reconnaître la version de l'unité : sa compatibilité avec une autre
 variante n'est pas établie.
 
+Les acquittements audio suivent les échantillons retirés des files bornées, y compris ceux abandonnés lors d'un
+dépassement ou d'une interruption ; ils ne prouvent pas que le son est sorti des haut-parleurs. Un acquittement bloqué
+est libéré après une seconde. Les sous-alimentations ALSA et les acquittements forcés sont signalés dans le journal.
+
 **Le son direct et ces routes n'ont pas encore été vérifiés sur cette voiture.** Il n'y a pas de repli automatique
 vers Bluetooth : si le son direct ne peut pas démarrer ou échoue, la session USB est refusée ou interrompue ; arrêter
 et redémarrer le service pour réessayer. Si la libération d'une route ne peut pas être confirmée, une nouvelle session

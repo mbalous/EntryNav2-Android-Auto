@@ -35,13 +35,16 @@ public:
     void setCall(bool active);
 
     // The session callbacks copy to bounded buffers; no ALSA operation runs on the session thread.
-    static void data(uint8_t channel, uint32_t session, const uint8_t* pcm, size_t bytes, uint64_t pts, void* user);
+    static uint64_t data(uint8_t channel, uint32_t session, const uint8_t* pcm, size_t bytes, uint64_t pts, void* user);
     static void stream(uint8_t channel, uint32_t session, uint32_t config, bool started, void* user);
+    static uint64_t progress(uint8_t channel, void* user);
 
 private:
     static void* threadMain(void* user);
     void run();
     bool startWorker();
+    size_t queued(unsigned index) const;
+    void clear(unsigned index);
 
     AudioOutput output_;
     AudioOutput promptOutput_;
@@ -53,6 +56,7 @@ private:
     pthread_t thread_;
     bool started_, quit_, active_[3], inCall_, seen_[3], promptOpen_;
     uint32_t sessions_[3], configs_[3], generation_, lastData_[3];
+    uint64_t submitted_[3], released_[3];
     std::atomic<int> failure_;
 };
 

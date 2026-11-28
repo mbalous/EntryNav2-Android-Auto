@@ -36,6 +36,7 @@ private:
     int (*start_)(void*);
     int (*close_)(void*);
     const char* (*error_)(int);
+    unsigned underruns_;
 };
 
 }  // namespace evo

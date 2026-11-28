@@ -38,8 +38,11 @@ using MicRequestCallback = void (*)(bool, void*);
 using NavStatusCallback = void (*)(uint16_t, const uint8_t*, size_t, void*);
 // PCM and stream lifecycle on the session thread. The receiver must copy data and return without blocking.
 // Channel 8: mono 16/48 kHz; channel 9: stereo 48 kHz; channel 16: mono 16 kHz. All S16LE.
-using AudioDataCallback = void (*)(uint8_t, uint32_t, const uint8_t*, size_t, uint64_t, void*);
+// Data returns a per-channel cumulative 48 kHz frame marker, or zero when rejected. Progress returns the
+// cumulative frames removed from that channel's queue, including discarded frames, or zero if temporarily busy.
+using AudioDataCallback = uint64_t (*)(uint8_t, uint32_t, const uint8_t*, size_t, uint64_t, void*);
 using AudioStreamCallback = void (*)(uint8_t, uint32_t, uint32_t, bool, void*);
+using AudioProgressCallback = uint64_t (*)(uint8_t, void*);
 
 class AASession {
 public:
@@ -74,9 +77,10 @@ public:
     void setVideoFocusCallback(VideoFocusCallback cb, void* user_data = nullptr);
     void setMicRequestCallback(MicRequestCallback cb, void* user_data = nullptr);
     void setNavStatusCallback(NavStatusCallback cb, void* user_data = nullptr);
-    // Both callbacks enable direct audio discovery; both null restore Bluetooth discovery. Set before start().
-    // False when only one callback is provided; the previous setting remains unchanged.
-    bool setAudioCallbacks(AudioDataCallback data, AudioStreamCallback stream, void* user_data = nullptr);
+    // All callbacks enable direct audio discovery; all null restore Bluetooth discovery. Set before start().
+    // False for an incomplete set; the previous setting remains unchanged.
+    bool setAudioCallbacks(AudioDataCallback data, AudioStreamCallback stream, AudioProgressCallback progress,
+                           void* user_data = nullptr);
     void setTouchForwarding(bool on) { inbox_.setTouchForwarding(on); }  // on by default; keys go either way
     // The file holding the car's model, year, side and fuel (SdrIdentity::loadVehicleFile), read at each service
     // discovery; kept as given, so it must outlive the session. None by default: the default car.
@@ -164,7 +168,7 @@ private:
     void onSetup(uint8_t channel);
     void onStart(uint8_t channel, const Message& message);
     void stopAudio(uint8_t channel);
-    void deferAudioAck(uint8_t channel, uint32_t session, size_t pcmBytes, uint32_t sampleRate);
+    void deferAudioAck(uint8_t channel, uint32_t session, uint64_t marker);
     void sendDueAudioAcks(uint64_t nowUs);
     void flushAudioAcks(uint8_t channel);
     uint64_t audioAckWaitUs(uint64_t nowUs) const;
@@ -192,6 +196,7 @@ private:
     Callback<NavStatusCallback> navigation_;
     Callback<AudioDataCallback> audioData_;
     Callback<AudioStreamCallback> audioStream_;
+    Callback<AudioProgressCallback> audioProgress_;
     const char* vehicleFile_;
     const char* softwareVersion_;
     const char* carMake_;
@@ -221,9 +226,11 @@ private:
     uint32_t audioConfig_[3];
     struct AudioAck {
         uint32_t session;
-        uint64_t dueUs;
+        uint64_t marker;
+        uint64_t deadlineUs;
     };
     std::deque<AudioAck> audioAcks_[3];
+    unsigned audioAckTimeouts_[3], audioAckOverflows_[3];
     uint32_t microphoneChunks_;  // sent since the phone opened the microphone
     // Log throttles, per session.
     unsigned framesSeen_[256];

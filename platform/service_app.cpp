@@ -579,7 +579,7 @@ void ServiceApp::startProjection(int fd, bool overUsb) {
         return;
     }
     a->audioPlayer.stop();
-    a->session.setAudioCallbacks(nullptr, nullptr);
+    a->session.setAudioCallbacks(nullptr, nullptr, nullptr);
     if (a->audioRouteUsed) {
         if (!a->audioCleanupRequested) {
             a->audioRoute.enable(false);
@@ -637,7 +637,8 @@ void ServiceApp::startProjection(int fd, bool overUsb) {
         direct = a->audioPlayer.startRouted(a->audioRoute, "entertainment", "carplay_alt");
         if (direct) {
             a->audioRouteUsed = true;
-            a->session.setAudioCallbacks(AudioPlayer::data, AudioPlayer::stream, &a->audioPlayer);
+            a->session.setAudioCallbacks(AudioPlayer::data, AudioPlayer::stream, AudioPlayer::progress,
+                                         &a->audioPlayer);
             ELOG("ServiceApp", "USB direct audio: experimental EntryNav2 playback profile");
         }
     }

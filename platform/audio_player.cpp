@@ -23,6 +23,7 @@ AudioPlayer::AudioPlayer()
     for (unsigned i = 0; i < 3; ++i) {
         active_[i] = seen_[i] = false;
         sessions_[i] = configs_[i] = lastData_[i] = 0;
+        submitted_[i] = released_[i] = 0;
     }
     pthread_mutex_init(&mu_, nullptr);
     pthread_cond_init(&cv_, nullptr);
@@ -104,9 +105,9 @@ void AudioPlayer::stop() {
     for (unsigned i = 0; i < 3; ++i) {
         active_[i] = seen_[i] = false;
     }
-    mixer_.clearMedia();
-    mixer_.clearSpeech();
-    mixer_.clearSystem();
+    for (unsigned i = 0; i < 3; ++i) {
+        clear(i);
+    }
     pthread_mutex_unlock(&mu_);
     output_.close();
     promptOutput_.close();
@@ -117,10 +118,8 @@ void AudioPlayer::setCall(bool active) {
     pthread_mutex_lock(&mu_);
     if (inCall_ != active) {
         inCall_ = active;
-        mixer_.clearMedia();
-        mixer_.clearSpeech();
-        mixer_.clearSystem();
         for (unsigned i = 0; i < 3; ++i) {
+            clear(i);
             seen_[i] = false;
         }
         ++generation_;
@@ -138,9 +137,9 @@ void AudioPlayer::endSession() {
     for (unsigned i = 0; i < 3; ++i) {
         active_[i] = seen_[i] = false;
     }
-    mixer_.clearMedia();
-    mixer_.clearSpeech();
-    mixer_.clearSystem();
+    for (unsigned i = 0; i < 3; ++i) {
+        clear(i);
+    }
     ++generation_;
     if (route_) {
         route_->request(0);
@@ -162,39 +161,41 @@ void AudioPlayer::stream(uint8_t channel, uint32_t session, uint32_t config, boo
     self->sessions_[index] = session;
     self->configs_[index] = config;
     if (started || index == 1) {
-        if (index == 1) {
-            self->mixer_.clearMedia();
-        } else if (index == 2) {
-            self->mixer_.clearSystem();
-        } else {
-            self->mixer_.clearSpeech();
-        }
+        self->clear(index);
         ++self->generation_;
     }
     pthread_cond_signal(&self->cv_);
     pthread_mutex_unlock(&self->mu_);
 }
 
-void AudioPlayer::data(uint8_t channel, uint32_t session, const uint8_t* pcm, size_t bytes, uint64_t, void* user) {
+uint64_t AudioPlayer::data(uint8_t channel, uint32_t session, const uint8_t* pcm, size_t bytes, uint64_t, void* user) {
     AudioPlayer* self = static_cast<AudioPlayer*>(user);
     if (!self || !aa::channel::isAudioSink(channel)) {
         ELOG("AudioPlayer", "invalid PCM callback");
-        return;
+        return 0;
     }
     const unsigned index = aa::channel::audioIndex(channel);
     if (pthread_mutex_trylock(&self->mu_) != 0) {
         ELOG("AudioPlayer", "PCM dropped while playback buffer is busy");
-        return;
+        return 0;
     }
     if (self->inCall_) {
         pthread_mutex_unlock(&self->mu_);
-        return;
+        return 0;
     }
+    uint64_t marker = 0;
     if (self->active_[index] && self->sessions_[index] == session) {
+        const size_t before = self->queued(index);
         const bool ok = index == 1   ? self->mixer_.pushMedia(pcm, bytes)
                         : index == 2 ? self->mixer_.pushSystem(pcm, bytes)
                                      : self->mixer_.pushSpeech(pcm, bytes, self->configs_[index]);
         if (ok) {
+            const uint64_t frames = index == 1                                 ? bytes / 4
+                                    : index == 0 && self->configs_[index] == 1 ? bytes / 2
+                                                                               : (bytes / 2) * 3;
+            self->submitted_[index] += frames;
+            self->released_[index] += before + frames - self->queued(index);
+            marker = self->submitted_[index];
             self->lastData_[index] = monoMs();
             self->seen_[index] = true;
             pthread_cond_signal(&self->cv_);
@@ -205,6 +206,36 @@ void AudioPlayer::data(uint8_t channel, uint32_t session, const uint8_t* pcm, si
         ELOG("AudioPlayer", "PCM for inactive stream on channel %u", channel);
     }
     pthread_mutex_unlock(&self->mu_);
+    return marker;
+}
+
+uint64_t AudioPlayer::progress(uint8_t channel, void* user) {
+    AudioPlayer* self = static_cast<AudioPlayer*>(user);
+    if (!self || !aa::channel::isAudioSink(channel)) {
+        ELOG("AudioPlayer", "invalid progress callback");
+        return 0;
+    }
+    if (pthread_mutex_trylock(&self->mu_) != 0) {
+        return 0;
+    }
+    const uint64_t progress = self->released_[aa::channel::audioIndex(channel)];
+    pthread_mutex_unlock(&self->mu_);
+    return progress;
+}
+
+size_t AudioPlayer::queued(unsigned index) const {
+    return index == 1 ? mixer_.mediaFrames() : index == 2 ? mixer_.systemFrames() : mixer_.speechFrames();
+}
+
+void AudioPlayer::clear(unsigned index) {
+    released_[index] += queued(index);
+    if (index == 1) {
+        mixer_.clearMedia();
+    } else if (index == 2) {
+        mixer_.clearSystem();
+    } else {
+        mixer_.clearSpeech();
+    }
 }
 
 void* AudioPlayer::threadMain(void* user) {
@@ -299,6 +330,7 @@ void AudioPlayer::run() {
                 granted = true;
                 if (wanted == 0x315) {
                     const size_t dropped = mixer_.trimMedia(9600);  // 200 ms at 48 kHz
+                    released_[1] += dropped;
                     if (dropped) {
                         ELOG("AudioPlayer", "trimmed %u stale media frames after route grant",
                              static_cast<unsigned>(dropped));
@@ -307,8 +339,12 @@ void AudioPlayer::run() {
             }
         }
         while (!quit_ && offset == count) {
+            const size_t before[] = {queued(0), queued(1), queued(2)};
             count = mixer_.read(samples, 480, !route_ || selected == 0x315, !route_ || selected == 0x31A,
                                 !route_ || selected == 0x315);
+            for (unsigned i = 0; i < 3; ++i) {
+                released_[i] += before[i] - queued(i);
+            }
             offset = 0;
             if (count) {
                 if (route_ && selected == 0x31A) {

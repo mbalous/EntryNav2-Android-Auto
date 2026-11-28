@@ -365,11 +365,13 @@ void AASession::onMedia(uint8_t channel, uint16_t id, const Message& message) {
             const size_t frameSize = index == 1 ? 4 : 2;
             if (audioData_.fn && audioActive_[index]) {
                 if (pcmSize % frameSize == 0) {
-                    audioData_.fn(channel, mediaSessions_[channel], &message[kTimestampedHeader], pcmSize,
-                                  bigEndian64(&message[kMessageIdSize]), audioData_.user);
-                    const uint32_t rate = index == 1 || audioConfig_[index] == 1 ? 48000 : 16000;
-                    deferAudioAck(channel, mediaSessions_[channel], pcmSize, rate);
-                    deferredAck = true;
+                    const uint64_t marker =
+                        audioData_.fn(channel, mediaSessions_[channel], &message[kTimestampedHeader], pcmSize,
+                                      bigEndian64(&message[kMessageIdSize]), audioData_.user);
+                    if (marker) {
+                        deferAudioAck(channel, mediaSessions_[channel], marker);
+                        deferredAck = true;
+                    }
                 } else {
                     fprintf(stderr, "[AASession] dropping unaligned audio frame on channel %u\n", channel);
                 }

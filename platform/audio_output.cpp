@@ -21,7 +21,8 @@ AudioOutput::AudioOutput()
       state_(nullptr),
       start_(nullptr),
       close_(nullptr),
-      error_(nullptr) {}
+      error_(nullptr),
+      underruns_(0) {}
 
 AudioOutput::~AudioOutput() {
     close();
@@ -29,6 +30,7 @@ AudioOutput::~AudioOutput() {
 
 bool AudioOutput::open(const char* pcm, const char* library, unsigned channels) {
     close();
+    underruns_ = 0;
     if (!pcm || !*pcm || !library || !*library || (channels != 1 && channels != 2)) {
         ELOG("AudioOutput", "missing PCM or ALSA library name");
         return false;
@@ -75,6 +77,10 @@ long AudioOutput::write(const int16_t* samples, size_t frames) {
     }
     long result = write_(pcm_, samples, static_cast<unsigned long>(frames));
     if (result == -EPIPE) {
+        ++underruns_;
+        if (underruns_ <= 3 || underruns_ % 100 == 0) {
+            ELOG("AudioOutput", "playback underrun #%u; attempting recovery", underruns_);
+        }
         const int recovered = recover_(pcm_, static_cast<int>(result), 1);
         result = recovered < 0 ? recovered : -EAGAIN;
     }

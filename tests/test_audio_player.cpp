@@ -6,10 +6,35 @@
 #include <stdio.h>
 #include <unistd.h>
 
+#include <vector>
+
 #include "audio_player.hpp"
 
 int main(int argc, char** argv) {
     assert(argc == 2);
+    evo::AudioPlayer accounting;
+    const uint8_t small[] = {1, 0, 2, 0, 3, 0, 4, 0};
+    evo::AudioPlayer::stream(9, 1, 0, true, &accounting);
+    assert(evo::AudioPlayer::data(9, 1, small, sizeof(small), 0, &accounting) == 2);
+    assert(evo::AudioPlayer::progress(9, &accounting) == 0);
+    std::vector<uint8_t> large((evo::AudioMixer::kCapacityFrames + 1) * 4, 0);
+    const uint64_t last = evo::AudioPlayer::data(9, 1, large.data(), large.size(), 0, &accounting);
+    assert(last == evo::AudioMixer::kCapacityFrames + 3);
+    assert(evo::AudioPlayer::progress(9, &accounting) == 3);  // overflow discards oldest and oversized prefix
+    accounting.setCall(true);
+    assert(evo::AudioPlayer::progress(9, &accounting) == last);
+    assert(evo::AudioPlayer::data(9, 1, small, sizeof(small), 0, &accounting) == 0);
+    accounting.setCall(false);
+    evo::AudioPlayer::stream(8, 2, 0, true, &accounting);
+    assert(evo::AudioPlayer::data(8, 2, small, 2, 0, &accounting) == 3);
+    evo::AudioPlayer::stream(8, 2, 0, false, &accounting);
+    assert(evo::AudioPlayer::progress(8, &accounting) == 0);  // short prompts survive STOP
+    evo::AudioPlayer::stream(8, 3, 1, true, &accounting);
+    assert(evo::AudioPlayer::progress(8, &accounting) == 3);
+    assert(evo::AudioPlayer::data(8, 2, small, 2, 0, &accounting) == 0);
+    assert(evo::AudioPlayer::data(8, 3, small, 2, 0, &accounting) == 4);
+    accounting.endSession();
+    assert(evo::AudioPlayer::progress(8, &accounting) == 4);
     void* lib = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
     assert(lib);
     typedef void (*SetError)(int);
@@ -26,11 +51,26 @@ int main(int argc, char** argv) {
     assert(player.start("test", argv[1]));
     const uint8_t pcm[] = {1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6, 0};
     evo::AudioPlayer::stream(9, 7, 0, true, &player);
-    evo::AudioPlayer::data(9, 7, pcm, sizeof(pcm), 0, &player);
+    uint64_t played = 0;
+    for (unsigned i = 0; i < 200 && !played; ++i) {
+        played = evo::AudioPlayer::data(9, 7, pcm, sizeof(pcm), 0, &player);
+        if (!played) {
+            usleep(10000);
+        }
+    }
+    assert(played == 3);
     for (unsigned i = 0; i < 200 && written() < 3; ++i) {
         usleep(10000);
     }
     assert(written() == 3 && player.failure() == 0);
+    uint64_t progress = 0;
+    for (unsigned i = 0; i < 200 && progress < played; ++i) {
+        progress = evo::AudioPlayer::progress(9, &player);
+        if (progress < played) {
+            usleep(10000);
+        }
+    }
+    assert(progress >= played);
     evo::AudioPlayer::stream(9, 7, 0, false, &player);
     setError(-EIO);
     evo::AudioPlayer::stream(9, 8, 0, true, &player);
