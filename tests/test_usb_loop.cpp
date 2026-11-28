@@ -200,6 +200,77 @@ void probeRetriesResetOnUnplug() {
     run.end();
 }
 
+void endSpokenSession(Run& run, fake::Phone& phone) {
+    phone.say(std::vector<uint8_t>(1, 0x42));
+    uint8_t byte;
+    CHECK(recv(run.host.fd, &byte, 1, MSG_WAITALL) == 1);
+    run.host.endSession();
+}
+
+void knownPhoneStall(unsigned failures, bool succeeds) {
+    fake::Bus bus;
+    fake::Phone phone;
+    g_phones.assign(1, &phone);
+    phone.plug(bus, "1-1");
+    Run run(bus);
+    CHECK(run.handed(1));
+    phone.failProbes(failures, -EPIPE);
+    endSpokenSession(run, phone);
+    if (succeeds) {
+        CHECK(run.handed(2));
+        CHECK(phone.count(&fake::Phone::protocolAsked) == failures + 2);
+    } else {
+        CHECK(fake::within(5000, [&]() { return phone.count(&fake::Phone::protocolAsked) == 5; }));
+        usleep(500000);
+        CHECK(phone.count(&fake::Phone::protocolAsked) == 5 && run.host.handed == 1);
+    }
+    run.end();
+}
+
+void differentPhoneStall() {
+    fake::Bus bus;
+    fake::Phone first, other;
+    other.address = 40;
+    other.vendor = 0x1234;
+    other.android = false;
+    g_phones.clear();
+    g_phones.push_back(&first);
+    g_phones.push_back(&other);
+    first.plug(bus, "1-1");
+    Run run(bus);
+    CHECK(run.handed(1));
+    endSpokenSession(run, first);
+    other.plug(bus, "1-1");
+    CHECK(fake::within(3000, [&]() { return other.count(&fake::Phone::protocolAsked) == 1; }));
+    usleep(500000);
+    CHECK(other.count(&fake::Phone::protocolAsked) == 1);
+    run.end();
+}
+
+void longSessionRenewsKnownPhone() {
+    fake::Bus bus;
+    fake::Phone phone;
+    g_phones.assign(1, &phone);
+    phone.plug(bus, "1-1");
+    Run run(bus);
+    CHECK(run.handed(1));
+    usleep(31000000);
+    phone.failProbes(1, -EPIPE);
+    endSpokenSession(run, phone);
+    CHECK(run.handed(2));
+    CHECK(phone.count(&fake::Phone::protocolAsked) == 3);
+    endSpokenSession(run, phone);
+    bus.remove("1-1");
+    usleep(32000000);
+    phone.failProbes(2, -EPIPE);
+    phone.address = 40;
+    phone.plug(bus, "1-1");
+    CHECK(fake::within(3000, [&]() { return phone.count(&fake::Phone::protocolAsked) == 4; }));
+    usleep(500000);
+    CHECK(phone.count(&fake::Phone::protocolAsked) == 4 && run.host.handed == 2);
+    run.end();
+}
+
 void onePortOnly() {
     fake::Bus bus;
     fake::Phone phone;
@@ -383,6 +454,10 @@ int main() {
     probeRetriesAreBounded();
     probeRetriesResetOnNewAddress();
     probeRetriesResetOnUnplug();
+    knownPhoneStall(2, true);
+    knownPhoneStall(20, false);
+    differentPhoneStall();
+    longSessionRenewsKnownPhone();
     onePortOnly();
     heldInterface();
     resetAddressDisappears();

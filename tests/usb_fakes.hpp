@@ -200,6 +200,11 @@ struct Phone {
         this->*flag = value;
         notify();
     }
+    void failProbes(unsigned count, int result) {
+        Lock lock(mu);
+        probeFailures = count;
+        probeFailureResult = result;
+    }
     unsigned count(unsigned Phone::*counter) {
         Lock lock(mu);
         return this->*counter;

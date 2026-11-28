@@ -26,7 +26,8 @@ const unsigned kMaxClaimTries = 10;   // turns in a row its interface was held o
 const unsigned kMaxAskFailures = 3;   // switch requests that failed half-way
 const unsigned kMaxUnanswered = 5;    // per phone: switch requests taken, with no accessory back
 const unsigned kMaxProbeRetries = 3;  // retries after a temporary failure of the initial AOA request
-const uint32_t kUnpluggedMs = 6000;   // no phone on the bus for this long: it was unplugged
+const uint32_t kKnownPhoneMs = 30000;
+const uint32_t kUnpluggedMs = 6000;  // no phone on the bus for this long: it was unplugged
 const unsigned kReturnStepUs = 20000;
 
 class Loop {
@@ -36,6 +37,7 @@ public:
           host_(host),
           bridge_(nullptr),
           bridgeStart_(0),
+          bridgeKnown_(false),
           quietSince_(0),
           quiet_(false),
           emptySince_(0),
@@ -59,6 +61,18 @@ private:
         unsigned address, failures;
         ProbeRetry() : address(0), failures(0) {}
     };
+
+    struct KnownPhone {
+        unsigned vendor, product;
+        uint32_t confirmedAt;
+        KnownPhone() : vendor(0), product(0), confirmedAt(0) {}
+    };
+
+    bool recentlyKnown(const UsbPhone& phone) const {
+        const std::map<std::string, KnownPhone>::const_iterator it = known_.find(phone.port);
+        return it != known_.end() && it->second.vendor == phone.vendor && it->second.product == phone.product &&
+               monoMs() - it->second.confirmedAt < kKnownPhoneMs;
+    }
 
     // Sleeps, but not past a stop request.
     void rest(unsigned ms) {
@@ -185,6 +199,13 @@ private:
         const bool gone = bridge_->phoneGone();
         delete bridge_;
         bridge_ = nullptr;
+        if (bridgeKnown_) {
+            std::map<std::string, KnownPhone>::iterator known = known_.find(bridgePort_);
+            if (known != known_.end()) {
+                known->second.confirmedAt = monoMs();
+            }
+        }
+        knownSwitch_.erase(bridgePort_);
         ELOG("UsbLoop", "USB session over after %u s (%s)", lasted / 1000,
              gone    ? "USB device disappeared"
              : left  ? "USB transport ended"
@@ -248,6 +269,9 @@ private:
         }
         bridgePort_ = phone.port;
         bridgeStart_ = monoMs();
+        const std::map<std::string, KnownPhone>::const_iterator known = known_.find(phone.port);
+        bridgeKnown_ = knownSwitch_.count(phone.port) && known != known_.end() &&
+                       monoMs() - known->second.confirmedAt < kKnownPhoneMs;
         ELOG("UsbLoop", "phone on %s (bus %u, address %u) in accessory mode: starting Android Auto", phone.port.c_str(),
              phone.bus, phone.address);
         host_.usbPhoneReady(fds[1]);
@@ -255,6 +279,7 @@ private:
     }
 
     bool resetPhone(const UsbPhone& phone) {
+        knownSwitch_.erase(phone.port);
         PortCounts& c = counts_[phone.port];
         if (c.resets >= kMaxResets) {
             ELOG("UsbLoop", "phone on %s still not starting Android Auto after %u resets: unplug it and plug it again",
@@ -303,7 +328,14 @@ private:
         int probeResult = 0;
         const AccessorySwitch result = askAccessoryMode(*device, protocol, probeResult);
         delete device;
-        if (result == kSwitchProbeFailed) {
+        const bool knownStall = result == kSwitchNotAndroid && probeResult == -EPIPE && recentlyKnown(phone);
+        if (probeResult == 2 && protocol >= 1) {
+            KnownPhone& known = known_[phone.port];
+            known.vendor = phone.vendor;
+            known.product = phone.product;
+            known.confirmedAt = monoMs();
+        }
+        if (result == kSwitchProbeFailed || knownStall) {
             ProbeRetry& retry = probeRetries_[phone.port];
             if (retry.address != phone.address) {
                 retry.address = phone.address;
@@ -346,6 +378,7 @@ private:
             return false;
         }
         c.askFailures = 0;
+        knownSwitch_.insert(phone.port);
         ELOG("UsbLoop", "phone %04x:%04x on %s asked to start Android Auto (accessory protocol %u)", phone.vendor,
              phone.product, phone.port.c_str(), protocol);
         ours_.insert(phone.port);
@@ -400,9 +433,12 @@ private:
     const UsbLoopSetup& setup_;
     UsbHost& host_;
     std::map<std::string, ProbeRetry> probeRetries_;
+    std::map<std::string, KnownPhone> known_;
     UsbBridge* bridge_;
     std::string bridgePort_;
     uint32_t bridgeStart_;
+    bool bridgeKnown_;
+    std::set<std::string> knownSwitch_;  // switches backed by a successful protocol response
     // A phone's switch requests taken with no accessory back, by port: for the phone at that address.
     struct Unanswered {
         unsigned address, asks;
