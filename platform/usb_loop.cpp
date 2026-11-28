@@ -78,6 +78,29 @@ private:
         }
     }
 
+    void logCandidates(const std::vector<UsbPhone>& phones) {
+        for (std::map<std::string, UsbPhone>::iterator it = observed_.begin(); it != observed_.end();) {
+            UsbPhone now;
+            if (!readUsbDevice(setup_.sysfs, it->first, now)) {
+                ELOG("UsbLoop", "device on %s (bus %u, address %u) disappeared from sysfs", it->first.c_str(),
+                     it->second.bus, it->second.address);
+                observed_.erase(it++);
+            } else {
+                ++it;
+            }
+        }
+        for (size_t i = 0; i < phones.size(); ++i) {
+            const UsbPhone& phone = phones[i];
+            const std::map<std::string, UsbPhone>::const_iterator old = observed_.find(phone.port);
+            if (old == observed_.end() || old->second.bus != phone.bus || old->second.address != phone.address ||
+                old->second.vendor != phone.vendor || old->second.product != phone.product) {
+                ELOG("UsbLoop", "candidate on %s: bus %u, address %u, %04x:%04x%s", phone.port.c_str(), phone.bus,
+                     phone.address, phone.vendor, phone.product, phone.accessory ? " (accessory)" : "");
+                observed_[phone.port] = phone;
+            }
+        }
+    }
+
     // One look at the bus. True when the next one must follow at once.
     bool turn() {
         if (bridge_) {
@@ -92,6 +115,7 @@ private:
         quiet_ = false;
         std::vector<UsbPhone> phones;
         listUsbPhones(setup_.sysfs, setup_.port, phones);
+        logCandidates(phones);
         forgetGone();
         forgetProbeRetries();
         for (size_t i = 0; i < phones.size(); ++i) {
@@ -143,10 +167,12 @@ private:
         const uint32_t lasted = monoMs() - bridgeStart_;
         const bool spoke = bridge_->bytesFromPhone() > 0;
         const bool left = bridge_->phoneLeft();
+        const bool gone = bridge_->phoneGone();
         delete bridge_;
         bridge_ = nullptr;
         ELOG("UsbLoop", "USB session over after %u s (%s)", lasted / 1000,
-             left    ? "the phone left"
+             gone    ? "USB device disappeared"
+             : left  ? "USB transport ended"
              : spoke ? "session ended"
                      : "the phone said nothing");
         PortCounts& c = counts_[bridgePort_];
@@ -198,7 +224,7 @@ private:
             delete device;
             return false;
         }
-        bridge_ = new UsbBridge(device, endpoints, fds[0]);
+        bridge_ = new UsbBridge(device, endpoints, fds[0], phone.port, phone.bus, phone.address);
         if (!bridge_->start()) {
             delete bridge_;
             bridge_ = nullptr;
@@ -227,8 +253,10 @@ private:
         const int why = errno;
         delete device;
         if (!done) {
-            ELOG("UsbLoop", "phone on %s cannot be reset (%s): unplug it and plug it again", phone.port.c_str(),
-                 strerror(why));
+            ELOG("UsbLoop",
+                 "phone on %s (bus %u, address %u) cannot be reset (errno %d: %s): unplug it and plug "
+                 "it again",
+                 phone.port.c_str(), phone.bus, phone.address, why, strerror(why));
             leaveAlone(phone);
             return false;
         }
@@ -261,11 +289,13 @@ private:
             ++retry.failures;
             const bool exhausted = retry.failures > kMaxProbeRetries;
             if (probeResult < 0) {
-                ELOG("UsbLoop", "AOA protocol request on %s failed (%s): %s", phone.port.c_str(),
-                     strerror(-probeResult), exhausted ? "retry limit reached, left alone" : "will retry");
+                ELOG("UsbLoop", "AOA protocol request on %s (bus %u, address %u) failed (%d: %s): %s",
+                     phone.port.c_str(), phone.bus, phone.address, probeResult, strerror(-probeResult),
+                     exhausted ? "retry limit reached, left alone" : "will retry");
             } else {
-                ELOG("UsbLoop", "AOA protocol request on %s returned %d of 2 bytes: %s", phone.port.c_str(),
-                     probeResult, exhausted ? "retry limit reached, left alone" : "will retry");
+                ELOG("UsbLoop", "AOA protocol request on %s (bus %u, address %u) returned %d of 2 bytes: %s",
+                     phone.port.c_str(), phone.bus, phone.address, probeResult,
+                     exhausted ? "retry limit reached, left alone" : "will retry");
             }
             if (exhausted) {
                 probeRetries_.erase(phone.port);
@@ -275,8 +305,10 @@ private:
         }
         probeRetries_.erase(phone.port);
         if (result == kSwitchNotAndroid) {
-            ELOG("UsbLoop", "device %04x:%04x on %s does not support AOA: left alone", phone.vendor, phone.product,
-                 phone.port.c_str());
+            ELOG("UsbLoop",
+                 "AOA protocol request on %s (bus %u, address %u) returned %d, version %u: device "
+                 "%04x:%04x left alone",
+                 phone.port.c_str(), phone.bus, phone.address, probeResult, protocol, phone.vendor, phone.product);
             leaveAlone(phone);
             return false;
         }
@@ -345,6 +377,7 @@ private:
     const UsbLoopSetup& setup_;
     UsbHost& host_;
     std::map<std::string, ProbeRetry> probeRetries_;
+    std::map<std::string, UsbPhone> observed_;
     UsbBridge* bridge_;
     std::string bridgePort_;
     uint32_t bridgeStart_;

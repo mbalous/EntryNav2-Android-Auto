@@ -21,13 +21,15 @@ public:
     // Takes both: the phone, its interface 0 claimed, and the bridge's end of the socket pair. When the bridge ends
     // (the phone is unplugged or stops answering, or the session closed its end) the interface is released and both
     // are closed, which the session sees as the phone leaving.
-    UsbBridge(UsbDevice* device, const AccessoryEndpoints& endpoints, int socketFd);
+    UsbBridge(UsbDevice* device, const AccessoryEndpoints& endpoints, int socketFd, const std::string& port = "",
+              unsigned bus = 0, unsigned address = 0);
     ~UsbBridge();  // ends the bridge and joins its thread
 
     bool start();
     bool finished() const { return finished_; }
     // Once finished.
     bool phoneLeft() const { return phoneLeft_; }  // the USB side ended it, not the session
+    bool phoneGone() const { return phoneGone_; }  // the USB device was reported gone
     uint64_t bytesFromPhone() const { return fromPhone_; }
     uint64_t bytesToPhone() const { return toPhone_; }
 
@@ -38,11 +40,13 @@ private:
 
     UsbDevice* device_;
     AccessoryEndpoints endpoints_;
+    std::string port_;
+    unsigned bus_, address_;
     int socket_;
     int wake_[2];  // written by the destructor: the thread leaves poll()
     pthread_t thread_;
     bool started_;
-    std::atomic<bool> stop_, finished_, phoneLeft_;
+    std::atomic<bool> stop_, finished_, phoneLeft_, phoneGone_;
     std::atomic<uint64_t> fromPhone_, toPhone_;
 };
 
