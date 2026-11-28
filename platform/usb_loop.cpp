@@ -253,10 +253,8 @@ private:
         const int why = errno;
         delete device;
         if (!done) {
-            ELOG("UsbLoop",
-                 "phone on %s (bus %u, address %u) cannot be reset (errno %d: %s): unplug it and plug "
-                 "it again",
-                 phone.port.c_str(), phone.bus, phone.address, why, strerror(why));
+            ELOG("UsbLoop", "phone on %s cannot be reset (%s): unplug it and plug it again", phone.port.c_str(),
+                 strerror(why));
             leaveAlone(phone);
             return false;
         }
@@ -377,7 +375,6 @@ private:
     const UsbLoopSetup& setup_;
     UsbHost& host_;
     std::map<std::string, ProbeRetry> probeRetries_;
-    std::map<std::string, UsbPhone> observed_;
     UsbBridge* bridge_;
     std::string bridgePort_;
     uint32_t bridgeStart_;
@@ -400,6 +397,7 @@ private:
     bool quiet_;  // just after a reset: the bus is not looked at
     uint32_t emptySince_;
     bool empty_;  // no phone at the last look
+    std::map<std::string, UsbPhone> observed_;
 };
 
 }  // namespace

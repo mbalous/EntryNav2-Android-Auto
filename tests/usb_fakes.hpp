@@ -196,11 +196,6 @@ struct Phone {
         this->*flag = value;
         notify();
     }
-    void failRead(int status) {
-        Lock lock(mu);
-        readStatus = status;
-        notify();
-    }
     unsigned count(unsigned Phone::*counter) {
         Lock lock(mu);
         return this->*counter;
@@ -208,6 +203,11 @@ struct Phone {
     std::vector<std::vector<uint8_t>> received() {
         Lock lock(mu);
         return fromCar;
+    }
+    void failRead(int status) {
+        Lock lock(mu);
+        readStatus = status;
+        notify();
     }
 };
 
