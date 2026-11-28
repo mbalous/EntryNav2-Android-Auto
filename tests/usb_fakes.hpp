@@ -135,6 +135,8 @@ struct Phone {
     bool staysPut;   // takes the request to start as an accessory, and never becomes one
     unsigned opens, protocolAsked, started, resets, claims, releases;
     unsigned probeFailures, protocolVersion;
+    unsigned resetGoneAt;
+    bool resetGoneReenumerates;
     int probeFailureResult;
     std::vector<std::string> strings;
     std::deque<std::vector<uint8_t>> toCar;     // what the phone sends, one transfer each
@@ -160,6 +162,8 @@ struct Phone {
           releases(0),
           probeFailures(0),
           protocolVersion(2),
+          resetGoneAt(0),
+          resetGoneReenumerates(false),
           probeFailureResult(-ETIMEDOUT) {
         pthread_mutex_init(&mu, nullptr);
         CHECK(pipe2(wake, O_NONBLOCK | O_CLOEXEC) == 0);
@@ -268,6 +272,15 @@ public:
         Lock lock(phone_.mu);
         ++phone_.resets;
         phone_.strings.clear();
+        if (phone_.resets == phone_.resetGoneAt) {
+            if (phone_.resetGoneReenumerates && phone_.bus) {
+                phone_.held = false;
+                phone_.bus->device(phone_.port, phone_.busNumber, ++phone_.address, phone_.vendor, phone_.product, 0,
+                                   6);
+            }
+            errno = ENODEV;
+            return false;
+        }
         if (phone_.bus) {
             phone_.bus->device(phone_.port, phone_.busNumber, ++phone_.address, phone_.vendor, phone_.product, 0, 6);
         }
