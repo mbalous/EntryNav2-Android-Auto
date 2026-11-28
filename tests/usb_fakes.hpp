@@ -28,7 +28,7 @@
 #define CHECK(x)                                                \
     do {                                                        \
         if (!(x)) {                                             \
-            printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #x); \
+            fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #x); \
             exit(1);                                            \
         }                                                       \
     } while (0)
@@ -193,6 +193,11 @@ struct Phone {
         Lock lock(mu);
         this->*flag = value;
         notify();
+    }
+    void failProbes(unsigned count, int result) {
+        Lock lock(mu);
+        probeFailures = count;
+        probeFailureResult = result;
     }
     unsigned count(unsigned Phone::*counter) {
         Lock lock(mu);
