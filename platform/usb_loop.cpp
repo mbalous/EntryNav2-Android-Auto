@@ -27,7 +27,7 @@ const unsigned kMaxAskFailures = 3;   // switch requests that failed half-way
 const unsigned kMaxUnanswered = 5;    // per phone: switch requests taken, with no accessory back
 const unsigned kMaxProbeRetries = 3;  // retries after a temporary failure of the initial AOA request
 const uint32_t kKnownPhoneMs = 30000;
-const uint32_t kUnpluggedMs = 6000;   // no phone on the bus for this long: it was unplugged
+const uint32_t kUnpluggedMs = 6000;  // no phone on the bus for this long: it was unplugged
 const unsigned kReturnStepUs = 20000;
 
 class Loop {
@@ -383,6 +383,7 @@ private:
     std::string bridgePort_;
     uint32_t bridgeStart_;
     bool bridgeKnown_;
+    std::set<std::string> knownSwitch_;  // switches backed by a successful protocol response
     // A phone's switch requests taken with no accessory back, by port: for the phone at that address.
     struct Unanswered {
         unsigned address, asks;
@@ -395,7 +396,6 @@ private:
     };
 
     std::set<std::string> ours_;                 // ports whose accessory this loop made, or reset
-    std::set<std::string> knownSwitch_;          // switches backed by a successful protocol response
     std::map<std::string, unsigned> leftAlone_;  // port and address of the devices not to touch again
     std::map<std::string, Unanswered> unanswered_;
     std::map<std::string, PortCounts> counts_;
