@@ -228,6 +228,37 @@ static void* audioGateConnect(void* user) {
     return nullptr;
 }
 
+static void usbAudioSlowPreflight() {
+    evo::ServiceApp app(50000, false, &quitFlag);
+    AudioGatePort port;
+    app.markReady();
+    app.audioRoute.enable(true);
+    app.audioRoute.tick(evo::monoMs(), port);
+    assert(port.function == 0xC03);
+
+    int pair[2];
+    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
+    AudioGateConnection connection = {&app, pair[0], true};
+    pthread_t thread;
+    assert(pthread_create(&thread, nullptr, audioGateConnect, &connection) == 0);
+    for (unsigned i = 0; i < 200 && !app.projectionBusy(); ++i) {
+        usleep(10000);
+    }
+    assert(app.projectionBusy());
+    const uint32_t started = evo::monoMs();
+    while (evo::monoMs() - started < 2200 && app.projectionBusy()) {
+        usleep(10000);
+    }
+    assert(app.projectionBusy() && !app.session.isActive());
+
+    app.requestStop();
+    pthread_join(thread, nullptr);
+    assert(!app.audioBlocked && !app.projectionBusy());
+    close(pair[1]);
+    app.audioRoute.finish(port);
+    puts("PASS USB audio preflight: waits past two seconds and cancels on stop");
+}
+
 static void usbAudioCleanupGate() {
     evo::ServiceApp app(50000, false, &quitFlag);
     AudioGatePort port;
@@ -602,5 +633,6 @@ int main() {
         usbAudioFailure(audioLibrary);
     }
     usbAudioUnavailable();
+    usbAudioSlowPreflight();
     usbAudioCleanupGate();
 }

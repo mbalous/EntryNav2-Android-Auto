@@ -10,6 +10,9 @@
 #include "evo_log.hpp"
 
 namespace evo {
+namespace {
+const uint32_t kPlaybackTimeoutMs = 2000;
+}  // namespace
 
 AudioPlayer::AudioPlayer()
     : route_(nullptr),
@@ -18,7 +21,7 @@ AudioPlayer::AudioPlayer()
       quit_(false),
       inCall_(false),
       promptOpen_(false),
-      generation_(0),
+      generation_{},
       failure_(0) {
     for (unsigned i = 0; i < 3; ++i) {
         active_[i] = seen_[i] = false;
@@ -122,7 +125,8 @@ void AudioPlayer::setCall(bool active) {
             clear(i);
             seen_[i] = false;
         }
-        ++generation_;
+        ++generation_[0];
+        ++generation_[1];
         if (active && route_) {
             route_->prohibitRestore();
             route_->request(0);
@@ -140,7 +144,8 @@ void AudioPlayer::endSession() {
     for (unsigned i = 0; i < 3; ++i) {
         clear(i);
     }
-    ++generation_;
+    ++generation_[0];
+    ++generation_[1];
     if (route_) {
         route_->request(0);
     }
@@ -162,7 +167,7 @@ void AudioPlayer::stream(uint8_t channel, uint32_t session, uint32_t config, boo
     self->configs_[index] = config;
     if (started || index == 1) {
         self->clear(index);
-        ++self->generation_;
+        ++self->generation_[self->route_ && index == 0 ? 1 : 0];
     }
     pthread_cond_signal(&self->cv_);
     pthread_mutex_unlock(&self->mu_);
@@ -246,23 +251,33 @@ void* AudioPlayer::threadMain(void* user) {
 void AudioPlayer::run() {
     int16_t samples[480 * 2];
     size_t count = 0, offset = 0;
-    uint32_t generation = 0;
+    uint32_t generation[] = {0, 0};
     uint32_t stalledSince = 0;
+    uint32_t lastPromptWrite = 0;
     bool stalled = false;
+    bool promptPending = false;
     uint16_t selected = 0;
     bool granted = false;
     for (;;) {
         pthread_mutex_lock(&mu_);
-        if (generation != generation_) {
-            count = offset = 0;
-            generation = generation_;
-            stalled = false;
+        const bool mediaReset = generation[0] != generation_[0];
+        const bool promptReset = generation[1] != generation_[1];
+        if (mediaReset || promptReset) {
+            if (selected == 0x31A ? promptReset : mediaReset) {
+                count = offset = 0;
+                stalled = false;
+            }
+            if (promptReset) {
+                promptPending = false;
+            }
+            generation[0] = generation_[0];
+            generation[1] = generation_[1];
             const bool quit = quit_;
             pthread_mutex_unlock(&mu_);
             if (quit) {
                 break;
             }
-            if (!output_.flush() || (promptOpen_ && !promptOutput_.flush())) {
+            if ((mediaReset && !output_.flush()) || (promptReset && promptOpen_ && !promptOutput_.flush())) {
                 failure_.store(-EIO);
                 break;
             }
@@ -290,17 +305,33 @@ void AudioPlayer::run() {
                 promptOpen_ = true;
                 continue;
             }
-            route_->request(wanted);
             if (route_->failure()) {
                 failure_.store(-EIO);
                 pthread_mutex_unlock(&mu_);
                 break;
             }
+            if (selected == 0x31A && wanted != selected && promptPending && !inCall_ && !quit_ &&
+                route_->owns(selected)) {
+                pthread_mutex_unlock(&mu_);
+                const long pending = promptOutput_.pendingFrames();
+                if (pending < 0 || (pending > 0 && now - lastPromptWrite >= kPlaybackTimeoutMs)) {
+                    ELOG("AudioPlayer", "cannot finish prompt playback (pending=%ld)", pending);
+                    failure_.store(pending < 0 ? static_cast<int>(pending) : -ETIMEDOUT);
+                    break;
+                }
+                promptPending = pending > 0;
+                if (promptPending) {
+                    usleep(10000);
+                }
+                continue;
+            }
+            route_->request(wanted);
             if (selected != wanted) {
                 selected = wanted;
                 granted = false;
                 count = offset = 0;
                 stalled = false;
+                promptPending = false;
                 pthread_mutex_unlock(&mu_);
                 if (!output_.flush() || (promptOpen_ && !promptOutput_.flush())) {
                     failure_.store(-EIO);
@@ -359,7 +390,7 @@ void AudioPlayer::run() {
                 break;
             }
             pthread_cond_wait(&cv_, &mu_);
-            if (generation != generation_) {
+            if (generation[0] != generation_[0]) {
                 break;
             }
         }
@@ -378,12 +409,16 @@ void AudioPlayer::run() {
         if (written > 0) {
             offset += static_cast<size_t>(written);
             stalled = false;
+            if (prompt) {
+                promptPending = true;
+                lastPromptWrite = monoMs();
+            }
         } else if (written == 0 || written == -EAGAIN) {
             const uint32_t now = monoMs();
             if (!stalled) {
                 stalled = true;
                 stalledSince = now;
-            } else if (now - stalledSince >= 2000) {
+            } else if (now - stalledSince >= kPlaybackTimeoutMs) {
                 failure_.store(-ETIMEDOUT);
                 ELOG("AudioPlayer", "playback stalled for 2 seconds");
                 break;

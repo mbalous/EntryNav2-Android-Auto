@@ -15,6 +15,7 @@ AudioOutput::AudioOutput()
       open_(nullptr),
       params_(nullptr),
       write_(nullptr),
+      delay_(nullptr),
       recover_(nullptr),
       drop_(nullptr),
       prepare_(nullptr),
@@ -43,6 +44,7 @@ bool AudioOutput::open(const char* pcm, const char* library, unsigned channels) 
     *reinterpret_cast<void**>(&open_) = dlsym(lib_, "snd_pcm_open");
     *reinterpret_cast<void**>(&params_) = dlsym(lib_, "snd_pcm_set_params");
     *reinterpret_cast<void**>(&write_) = dlsym(lib_, "snd_pcm_writei");
+    *reinterpret_cast<void**>(&delay_) = dlsym(lib_, "snd_pcm_delay");
     *reinterpret_cast<void**>(&recover_) = dlsym(lib_, "snd_pcm_recover");
     *reinterpret_cast<void**>(&drop_) = dlsym(lib_, "snd_pcm_drop");
     *reinterpret_cast<void**>(&prepare_) = dlsym(lib_, "snd_pcm_prepare");
@@ -50,7 +52,8 @@ bool AudioOutput::open(const char* pcm, const char* library, unsigned channels) 
     *reinterpret_cast<void**>(&start_) = dlsym(lib_, "snd_pcm_start");
     *reinterpret_cast<void**>(&close_) = dlsym(lib_, "snd_pcm_close");
     *reinterpret_cast<void**>(&error_) = dlsym(lib_, "snd_strerror");
-    if (!open_ || !params_ || !write_ || !recover_ || !drop_ || !prepare_ || !state_ || !start_ || !close_ || !error_) {
+    if (!open_ || !params_ || !write_ || !delay_ || !recover_ || !drop_ || !prepare_ || !state_ || !start_ || !close_ ||
+        !error_) {
         ELOG("AudioOutput", "ALSA playback functions unavailable");
         close();
         return false;
@@ -96,6 +99,20 @@ long AudioOutput::write(const int16_t* samples, size_t frames) {
     return result;
 }
 
+long AudioOutput::pendingFrames() {
+    if (!pcm_) {
+        return -EINVAL;
+    }
+    long frames = 0;
+    const int result = delay_(pcm_, &frames);
+    if (result < 0 && result != -EPIPE) {
+        ELOG("AudioOutput", "cannot read playback delay: %s", error_(result));
+        return result;
+    }
+    // An underrun means the queued audio has already run out.
+    return result == -EPIPE || frames < 0 ? 0 : frames;
+}
+
 bool AudioOutput::flush() {
     if (!pcm_ || !drop_ || !prepare_) {
         ELOG("AudioOutput", "flush without an open PCM");
@@ -131,6 +148,7 @@ void AudioOutput::close() {
     open_ = nullptr;
     params_ = nullptr;
     write_ = nullptr;
+    delay_ = nullptr;
     recover_ = nullptr;
     drop_ = nullptr;
     prepare_ = nullptr;

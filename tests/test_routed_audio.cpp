@@ -61,12 +61,15 @@ int main(int argc, char** argv) {
     assert(lib);
     typedef int (*Get)();
     typedef void (*Set)(int);
-    Get written = nullptr, promptWritten = nullptr;
-    Set error = nullptr;
+    Get written = nullptr, promptWritten = nullptr, promptDelayChecks = nullptr, promptDropped = nullptr;
+    Set error = nullptr, promptDelay = nullptr;
     *reinterpret_cast<void**>(&written) = dlsym(lib, "fake_audio_written");
     *reinterpret_cast<void**>(&promptWritten) = dlsym(lib, "fake_audio_prompt_written");
     *reinterpret_cast<void**>(&error) = dlsym(lib, "fake_audio_error");
-    assert(written && promptWritten && error);
+    *reinterpret_cast<void**>(&promptDelay) = dlsym(lib, "fake_audio_prompt_delay");
+    *reinterpret_cast<void**>(&promptDelayChecks) = dlsym(lib, "fake_audio_prompt_delay_checks");
+    *reinterpret_cast<void**>(&promptDropped) = dlsym(lib, "fake_audio_prompt_dropped");
+    assert(written && promptWritten && error && promptDelay && promptDelayChecks && promptDropped);
 
     evo::AudioRoute route;
     Port port;
@@ -78,8 +81,16 @@ int main(int argc, char** argv) {
     evo::AudioPlayer player;
     assert(player.startRouted(route, "test", "prompt", argv[1]));
     const uint8_t voice[] = {1, 0, 2, 0};
+    promptDelay(6);
     evo::AudioPlayer::stream(8, 1, 0, true, &player);
-    evo::AudioPlayer::data(8, 1, voice, sizeof(voice), 0, &player);
+    uint64_t voiceMarker = 0;
+    for (unsigned i = 0; i < 100 && !voiceMarker; ++i) {
+        voiceMarker = evo::AudioPlayer::data(8, 1, voice, sizeof(voice), 0, &player);
+        if (!voiceMarker) {
+            usleep(10000);
+        }
+    }
+    assert(voiceMarker == 6);
     evo::AudioPlayer::stream(8, 1, 0, false, &player);  // the route may be granted after STOP
     waitRequest(route, port, 2);
     assert(port.messages.back().function == 0xC03);
@@ -94,6 +105,23 @@ int main(int argc, char** argv) {
         usleep(10000);
     }
     assert(promptWritten() == 6 && written() == 0);
+
+    const int drops = promptDropped();
+    for (unsigned i = 0; i < 100 && !promptDelayChecks(); ++i) {
+        usleep(10000);
+    }
+    assert(promptDelayChecks() && promptDropped() == drops);
+    const int checks = promptDelayChecks();
+    evo::AudioPlayer::stream(9, 2, 0, true, &player);
+    for (unsigned i = 0; i < 100 && promptDelayChecks() == checks; ++i) {
+        usleep(10000);
+    }
+    assert(promptDelayChecks() > checks && promptDropped() == drops);
+    promptDelay(0);
+    for (unsigned i = 0; i < 100 && promptDropped() == drops; ++i) {
+        usleep(10000);
+    }
+    assert(promptDropped() == drops + 1);
 
     player.setCall(true);
     evo::AudioPlayer::data(8, 1, voice, sizeof(voice), 0, &player);

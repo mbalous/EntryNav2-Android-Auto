@@ -20,6 +20,8 @@ public:
     bool open(const char* pcm, const char* library = "libasound.so.2", unsigned channels = 2);
     // Returns written frames, -EAGAIN when full, or a negative ALSA error. Handles a recoverable underrun once.
     long write(const int16_t* samples, size_t frames);
+    // Returns frames left to play, or a negative ALSA error.
+    long pendingFrames();
     bool flush();
     void close();
 
@@ -29,6 +31,7 @@ private:
     int (*open_)(void**, const char*, int, int);
     int (*params_)(void*, int, int, unsigned, unsigned, int, unsigned);
     long (*write_)(void*, const void*, unsigned long);
+    int (*delay_)(void*, long*);
     int (*recover_)(void*, int, int);
     int (*drop_)(void*);
     int (*prepare_)(void*);

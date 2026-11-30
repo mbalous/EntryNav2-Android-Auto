@@ -628,12 +628,14 @@ void ServiceApp::startProjection(int fd, bool overUsb) {
         ELOG("ServiceApp", "Android Auto starts aside: the iDrive app shows it once iDrive is on its page");
     }
     bool direct = false;
-    for (unsigned waited = 0;
-         overUsb && !a->audioRoute.ready() && !a->audioRoute.failure() && waited < 2000 && !a->stopRequested();
-         waited += 50) {
+    const uint32_t preflightStart = monoMs();
+    // Let the vMOST worker finish its query, with a bounded allowance for dispatch.
+    while (overUsb && !a->audioRoute.ready() && !a->audioRoute.failure() && !a->stopRequested() &&
+           monoMs() - preflightStart < AudioRoute::kReplyTimeoutMs + 1000) {
         usleep(50000);
     }
-    if (overUsb && a->audioRoute.ready()) {
+    const bool stopping = overUsb && a->stopRequested();
+    if (overUsb && !stopping && a->audioRoute.ready() && !a->audioRoute.failure()) {
         direct = a->audioPlayer.startRouted(a->audioRoute, "entertainment", "carplay_alt");
         if (direct) {
             a->audioRouteUsed = true;
@@ -643,12 +645,16 @@ void ServiceApp::startProjection(int fd, bool overUsb) {
         }
     }
     if (overUsb && !direct) {
-        ELOG("ServiceApp", "USB direct audio setup failed (route ready=%d, error=%d); restart service to retry",
-             a->audioRoute.ready(), a->audioRoute.failure());
+        if (!stopping) {
+            ELOG("ServiceApp", "USB direct audio setup failed (route ready=%d, error=%d); restart service to retry",
+                 a->audioRoute.ready(), a->audioRoute.failure());
+        }
         close(fd);
         a->server.notifySessionEnded();
         pthread_mutex_lock(&a->mu);
-        a->audioBlocked = true;
+        if (!stopping) {
+            a->audioBlocked = true;
+        }
         a->tcpPreparing = false;
         pthread_mutex_unlock(&a->mu);
         pthread_mutex_unlock(&a->connectMu);

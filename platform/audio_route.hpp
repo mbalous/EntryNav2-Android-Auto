@@ -13,6 +13,8 @@ namespace evo {
 
 class AudioRoute : public VmostPeer {
 public:
+    static const uint32_t kReplyTimeoutMs = 10000;
+
     AudioRoute();
     // Called from other threads. A zero route releases the current one. Repeated calls are harmless.
     void enable(bool on) {

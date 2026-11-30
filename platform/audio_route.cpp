@@ -11,7 +11,7 @@ namespace evo {
 namespace {
 const uint8_t kBlock = 0x03;
 const uint16_t kTable = 0xC03, kBuildFunction = 0x053, kRemoveFunction = 0x054;
-const uint32_t kTimeoutMs = 10000, kPollMs = 1000;
+const uint32_t kPollMs = 1000;
 
 bool has(const std::vector<uint16_t>& entries, uint16_t value) {
     return std::find(entries.begin(), entries.end(), value) != entries.end();
@@ -145,7 +145,7 @@ void AudioRoute::tick(uint32_t now, VmostPort& port) {
         query(kPreflight, now, port);
         return;
     }
-    if (phase_ != kIdle && phase_ != kPlaying && !received_ && now - sentAt_ >= kTimeoutMs && !timedOut_) {
+    if (phase_ != kIdle && phase_ != kPlaying && !received_ && now - sentAt_ >= kReplyTimeoutMs && !timedOut_) {
         timedOut_ = true;
         fail("connection table or route request timed out; ownership is uncertain");
         if (phase_ != kBuild && phase_ != kRemove && phase_ != kRestore) {

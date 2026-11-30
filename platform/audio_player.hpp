@@ -55,7 +55,7 @@ private:
     pthread_cond_t cv_;
     pthread_t thread_;
     bool started_, quit_, active_[3], inCall_, seen_[3], promptOpen_;
-    uint32_t sessions_[3], configs_[3], generation_, lastData_[3];
+    uint32_t sessions_[3], configs_[3], generation_[2], lastData_[3];
     uint64_t submitted_[3], released_[3];
     std::atomic<int> failure_;
 };

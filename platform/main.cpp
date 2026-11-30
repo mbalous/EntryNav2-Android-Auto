@@ -471,11 +471,15 @@ int main(int argc, char** argv) {
         knob.setPeer(&mostPeers);
         if (!knob.start(input, evo::ServiceApp::knobEvent, &app)) {
             ELOG("Main", "controller unavailable for this run");
+            if (usb) {
+                app.audioRoute.connectionLost();
+            }
         }
     } else if (usb) {
         knob.setPeer(&mostPeers);
         if (!knob.start(input, nullptr, nullptr)) {
             ELOG("Main", "vMOST unavailable for direct audio");
+            app.audioRoute.connectionLost();
         }
     }
     app.markReady();
