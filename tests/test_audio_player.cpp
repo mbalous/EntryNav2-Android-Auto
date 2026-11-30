@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "audio_player.hpp"
+#include "audio_test_util.hpp"
 
 int main(int argc, char** argv) {
     assert(argc == 2);
@@ -74,7 +75,7 @@ int main(int argc, char** argv) {
     evo::AudioPlayer::stream(9, 7, 0, false, &player);
     setError(-EIO);
     evo::AudioPlayer::stream(9, 8, 0, true, &player);
-    evo::AudioPlayer::data(9, 8, pcm, sizeof(pcm), 0, &player);
+    submitAudio(player, 9, 8, pcm, sizeof(pcm));
     for (unsigned i = 0; i < 200 && !player.failure(); ++i) {
         usleep(10000);
     }
@@ -84,7 +85,7 @@ int main(int argc, char** argv) {
     assert(player.start("test", argv[1]));
     setStuck(1);
     evo::AudioPlayer::stream(9, 9, 0, true, &player);
-    evo::AudioPlayer::data(9, 9, pcm, sizeof(pcm), 0, &player);
+    submitAudio(player, 9, 9, pcm, sizeof(pcm));
     for (unsigned i = 0; i < 400 && !player.failure(); ++i) {
         usleep(10000);
     }

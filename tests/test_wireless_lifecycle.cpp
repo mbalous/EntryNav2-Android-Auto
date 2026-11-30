@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "alps_spp.hpp"
+#include "audio_test_util.hpp"
 #include "evo_ap.hpp"
 #include "evo_log.hpp"
 #include "service_app.hpp"
@@ -153,7 +154,7 @@ static void usbAudioFailure(const char* library) {
     const uint8_t pcm[] = {1, 0, 2, 0};
     setError(-EIO);
     evo::AudioPlayer::stream(9, 7, 0, true, &app.audioPlayer);
-    evo::AudioPlayer::data(9, 7, pcm, sizeof(pcm), 0, &app.audioPlayer);
+    submitAudio(app.audioPlayer, 9, 7, pcm, sizeof(pcm));
     for (unsigned i = 0; i < 200 && !app.audioPlayer.failure(); ++i) {
         usleep(10000);
     }

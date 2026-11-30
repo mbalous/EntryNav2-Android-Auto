@@ -10,6 +10,7 @@
 
 #include "audio_player.hpp"
 #include "audio_route.hpp"
+#include "audio_test_util.hpp"
 #include "evo_log.hpp"
 
 struct Message {
@@ -83,13 +84,7 @@ int main(int argc, char** argv) {
     const uint8_t voice[] = {1, 0, 2, 0};
     promptDelay(6);
     evo::AudioPlayer::stream(8, 1, 0, true, &player);
-    uint64_t voiceMarker = 0;
-    for (unsigned i = 0; i < 100 && !voiceMarker; ++i) {
-        voiceMarker = evo::AudioPlayer::data(8, 1, voice, sizeof(voice), 0, &player);
-        if (!voiceMarker) {
-            usleep(10000);
-        }
-    }
+    const uint64_t voiceMarker = submitAudio(player, 8, 1, voice, sizeof(voice));
     assert(voiceMarker == 6);
     evo::AudioPlayer::stream(8, 1, 0, false, &player);  // the route may be granted after STOP
     waitRequest(route, port, 2);
@@ -141,7 +136,7 @@ int main(int argc, char** argv) {
     const uint8_t music[] = {1, 0, 2, 0, 3, 0, 4, 0};
     evo::AudioPlayer::stream(8, 1, 0, false, &player);
     evo::AudioPlayer::stream(9, 2, 0, true, &player);
-    evo::AudioPlayer::data(9, 2, music, sizeof(music), 0, &player);
+    submitAudio(player, 9, 2, music, sizeof(music));
     const size_t next = port.messages.size() + 1;
     waitRequest(route, port, next);
     table(route, {1});
@@ -156,7 +151,7 @@ int main(int argc, char** argv) {
     }
     assert(written() == 2 && player.failure() == 0);
     error(-EIO);
-    evo::AudioPlayer::data(9, 2, music, sizeof(music), 0, &player);
+    submitAudio(player, 9, 2, music, sizeof(music));
     for (unsigned i = 0; i < 200 && !player.failure(); ++i) {
         usleep(10000);
     }
@@ -179,7 +174,7 @@ int main(int argc, char** argv) {
     evo::AudioPlayer missingPrompt;
     assert(missingPrompt.startRouted(missingPromptRoute, "test", "missing", argv[1]));
     evo::AudioPlayer::stream(8, 3, 0, true, &missingPrompt);
-    evo::AudioPlayer::data(8, 3, voice, sizeof(voice), 0, &missingPrompt);
+    submitAudio(missingPrompt, 8, 3, voice, sizeof(voice));
     for (unsigned i = 0; i < 200 && !missingPrompt.failure(); ++i) {
         usleep(10000);
     }
@@ -195,7 +190,7 @@ int main(int argc, char** argv) {
     evo::AudioPlayer endedPlayer;
     assert(endedPlayer.startRouted(endedRoute, "test", "prompt", argv[1]));
     evo::AudioPlayer::stream(8, 4, 0, true, &endedPlayer);
-    evo::AudioPlayer::data(8, 4, voice, sizeof(voice), 0, &endedPlayer);
+    submitAudio(endedPlayer, 8, 4, voice, sizeof(voice));
     waitRequest(endedRoute, endedPort, 2);
     endedPlayer.endSession();
     table(endedRoute, {1});
