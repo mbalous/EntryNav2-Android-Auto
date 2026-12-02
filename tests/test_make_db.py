@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def texts(archive: zipfile.ZipFile, language: str) -> dict[str, str]:
-    return dict(line.split("=", 1) for line in archive.read(f"{language}.txt").decode("ascii").splitlines())
+    return dict(line.split("=", 1) for line in archive.read(f"{language}.txt").decode("utf-8").splitlines())
 
 
 def main() -> None:
@@ -32,6 +32,7 @@ def main() -> None:
                 live_text = texts(live, language)
                 assert app_text["27"] == f'{app_text["16"]} - {version}'
                 assert set(live_text) == {"100000", "1", "2", "3", "4"}
+            assert texts(app, "fr-FR")["10"] == "Démarrer Android Auto"
             assert texts(live, "fr-FR")["1"] == "Donnees en direct"
             assert texts(live, "pl")["1"] == "Live Data"
     print("PASS text databases: versioned Help and live data")
