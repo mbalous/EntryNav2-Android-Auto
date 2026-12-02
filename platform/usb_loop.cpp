@@ -25,7 +25,9 @@ const unsigned kMaxSilentTries = 24;  // sessions in a row the phone said nothin
 const unsigned kMaxClaimTries = 10;   // turns in a row its interface was held or not ready
 const unsigned kMaxAskFailures = 3;   // switch requests that failed half-way
 const unsigned kMaxUnanswered = 5;    // per phone: switch requests taken, with no accessory back
-const uint32_t kUnpluggedMs = 6000;   // no phone on the bus for this long: it was unplugged
+const unsigned kMaxProbeRetries = 3;  // retries after a temporary failure of the initial AOA request
+const uint32_t kKnownPhoneMs = 30000;
+const uint32_t kUnpluggedMs = 6000;  // no phone on the bus for this long: it was unplugged
 const unsigned kReturnStepUs = 20000;
 
 class Loop {
@@ -35,6 +37,7 @@ public:
           host_(host),
           bridge_(nullptr),
           bridgeStart_(0),
+          bridgeKnown_(false),
           quietSince_(0),
           quiet_(false),
           emptySince_(0),
@@ -54,10 +57,61 @@ public:
     }
 
 private:
+    struct ProbeRetry {
+        unsigned address, failures;
+        ProbeRetry() : address(0), failures(0) {}
+    };
+
+    struct KnownPhone {
+        unsigned vendor, product;
+        uint32_t confirmedAt;
+        KnownPhone() : vendor(0), product(0), confirmedAt(0) {}
+    };
+
+    bool recentlyKnown(const UsbPhone& phone) const {
+        const std::map<std::string, KnownPhone>::const_iterator it = known_.find(phone.port);
+        return it != known_.end() && it->second.vendor == phone.vendor && it->second.product == phone.product &&
+               monoMs() - it->second.confirmedAt < kKnownPhoneMs;
+    }
+
     // Sleeps, but not past a stop request.
     void rest(unsigned ms) {
         for (unsigned waited = 0; waited < ms && !host_.stopRequested(); waited += 50) {
             usleep(50000);
+        }
+    }
+
+    void forgetProbeRetries() {
+        for (std::map<std::string, ProbeRetry>::iterator it = probeRetries_.begin(); it != probeRetries_.end();) {
+            UsbPhone now;
+            if (!readUsbDevice(setup_.sysfs, it->first, now) || now.address != it->second.address) {
+                probeRetries_.erase(it++);
+            } else {
+                ++it;
+            }
+        }
+    }
+
+    void logCandidates(const std::vector<UsbPhone>& phones) {
+        for (std::map<std::string, UsbPhone>::iterator it = observed_.begin(); it != observed_.end();) {
+            UsbPhone now;
+            if (!readUsbDevice(setup_.sysfs, it->first, now)) {
+                ELOG("UsbLoop", "device on %s (bus %u, address %u) disappeared from sysfs", it->first.c_str(),
+                     it->second.bus, it->second.address);
+                observed_.erase(it++);
+            } else {
+                ++it;
+            }
+        }
+        for (size_t i = 0; i < phones.size(); ++i) {
+            const UsbPhone& phone = phones[i];
+            const std::map<std::string, UsbPhone>::const_iterator old = observed_.find(phone.port);
+            if (old == observed_.end() || old->second.bus != phone.bus || old->second.address != phone.address ||
+                old->second.vendor != phone.vendor || old->second.product != phone.product) {
+                ELOG("UsbLoop", "candidate on %s: bus %u, address %u, %04x:%04x%s", phone.port.c_str(), phone.bus,
+                     phone.address, phone.vendor, phone.product, phone.accessory ? " (accessory)" : "");
+                observed_[phone.port] = phone;
+            }
         }
     }
 
@@ -75,10 +129,19 @@ private:
         quiet_ = false;
         std::vector<UsbPhone> phones;
         listUsbPhones(setup_.sysfs, setup_.port, phones);
+        logCandidates(phones);
         forgetGone();
+        forgetProbeRetries();
         for (size_t i = 0; i < phones.size(); ++i) {
             if (!leftAlone(phones[i])) {
                 noteEmpty(false);
+                const std::map<std::string, unsigned>::iterator stale = stale_.find(phones[i].port);
+                if (stale != stale_.end()) {
+                    if (stale->second == phones[i].address) {
+                        continue;
+                    }
+                    stale_.erase(stale);
+                }
                 return phones[i].accessory ? useAccessory(phones[i]) : askPhone(phones[i]);
             }
         }
@@ -110,6 +173,14 @@ private:
 
     // A device that was unplugged, or came back as another one, may be looked at again.
     void forgetGone() {
+        for (std::map<std::string, unsigned>::iterator it = stale_.begin(); it != stale_.end();) {
+            UsbPhone now;
+            if (!readUsbDevice(setup_.sysfs, it->first, now) || now.address != it->second) {
+                stale_.erase(it++);
+            } else {
+                ++it;
+            }
+        }
         for (std::map<std::string, unsigned>::iterator it = leftAlone_.begin(); it != leftAlone_.end();) {
             UsbPhone now;
             if (!readUsbDevice(setup_.sysfs, it->first, now) || now.address != it->second) {
@@ -125,10 +196,19 @@ private:
         const uint32_t lasted = monoMs() - bridgeStart_;
         const bool spoke = bridge_->bytesFromPhone() > 0;
         const bool left = bridge_->phoneLeft();
+        const bool gone = bridge_->phoneGone();
         delete bridge_;
         bridge_ = nullptr;
+        if (bridgeKnown_) {
+            std::map<std::string, KnownPhone>::iterator known = known_.find(bridgePort_);
+            if (known != known_.end()) {
+                known->second.confirmedAt = monoMs();
+            }
+        }
+        knownSwitch_.erase(bridgePort_);
         ELOG("UsbLoop", "USB session over after %u s (%s)", lasted / 1000,
-             left    ? "the phone left"
+             gone    ? "USB device disappeared"
+             : left  ? "USB transport ended"
              : spoke ? "session ended"
                      : "the phone said nothing");
         PortCounts& c = counts_[bridgePort_];
@@ -180,7 +260,7 @@ private:
             delete device;
             return false;
         }
-        bridge_ = new UsbBridge(device, endpoints, fds[0]);
+        bridge_ = new UsbBridge(device, endpoints, fds[0], phone.port, phone.bus, phone.address);
         if (!bridge_->start()) {
             delete bridge_;
             bridge_ = nullptr;
@@ -189,6 +269,9 @@ private:
         }
         bridgePort_ = phone.port;
         bridgeStart_ = monoMs();
+        const std::map<std::string, KnownPhone>::const_iterator known = known_.find(phone.port);
+        bridgeKnown_ = knownSwitch_.count(phone.port) && known != known_.end() &&
+                       monoMs() - known->second.confirmedAt < kKnownPhoneMs;
         ELOG("UsbLoop", "phone on %s (bus %u, address %u) in accessory mode: starting Android Auto", phone.port.c_str(),
              phone.bus, phone.address);
         host_.usbPhoneReady(fds[1]);
@@ -196,6 +279,7 @@ private:
     }
 
     bool resetPhone(const UsbPhone& phone) {
+        knownSwitch_.erase(phone.port);
         PortCounts& c = counts_[phone.port];
         if (c.resets >= kMaxResets) {
             ELOG("UsbLoop", "phone on %s still not starting Android Auto after %u resets: unplug it and plug it again",
@@ -203,17 +287,27 @@ private:
             leaveAlone(phone);
             return false;
         }
-        ++c.resets;
         UsbDevice* device = setup_.open(phone.bus, phone.address);
+        const bool opened = device != nullptr;
         const bool done = device && device->reset();
         const int why = errno;
         delete device;
         if (!done) {
-            ELOG("UsbLoop", "phone on %s cannot be reset (%s): unplug it and plug it again", phone.port.c_str(),
-                 strerror(why));
+            if (why == ENODEV || (!opened && why == ENOENT)) {
+                ELOG("UsbLoop", "device on %s (bus %u, address %u) disappeared during reset (errno %d): rescanning",
+                     phone.port.c_str(), phone.bus, phone.address, why);
+                stale_[phone.port] = phone.address;
+                return true;
+            }
+            ++c.resets;
+            ELOG("UsbLoop",
+                 "phone on %s (bus %u, address %u) cannot be reset (errno %d: %s): unplug it and plug "
+                 "it again",
+                 phone.port.c_str(), phone.bus, phone.address, why, strerror(why));
             leaveAlone(phone);
             return false;
         }
+        ++c.resets;
         ELOG("UsbLoop", "phone on %s was left in accessory mode: reset %u of %u, then it is asked again",
              phone.port.c_str(), c.resets, kMaxResets);
         ours_.insert(phone.port);  // whatever comes back on this port is fresh
@@ -231,11 +325,45 @@ private:
             return false;
         }
         unsigned protocol = 0;
-        const AccessorySwitch result = askAccessoryMode(*device, protocol);
+        int probeResult = 0;
+        const AccessorySwitch result = askAccessoryMode(*device, protocol, probeResult);
         delete device;
+        const bool knownStall = result == kSwitchNotAndroid && probeResult == -EPIPE && recentlyKnown(phone);
+        if (probeResult == 2 && protocol >= 1) {
+            KnownPhone& known = known_[phone.port];
+            known.vendor = phone.vendor;
+            known.product = phone.product;
+            known.confirmedAt = monoMs();
+        }
+        if (result == kSwitchProbeFailed || knownStall) {
+            ProbeRetry& retry = probeRetries_[phone.port];
+            if (retry.address != phone.address) {
+                retry.address = phone.address;
+                retry.failures = 0;
+            }
+            ++retry.failures;
+            const bool exhausted = retry.failures > kMaxProbeRetries;
+            if (probeResult < 0) {
+                ELOG("UsbLoop", "AOA protocol request on %s (bus %u, address %u) failed (%d: %s): %s",
+                     phone.port.c_str(), phone.bus, phone.address, probeResult, strerror(-probeResult),
+                     exhausted ? "retry limit reached, left alone" : "will retry");
+            } else {
+                ELOG("UsbLoop", "AOA protocol request on %s (bus %u, address %u) returned %d of 2 bytes: %s",
+                     phone.port.c_str(), phone.bus, phone.address, probeResult,
+                     exhausted ? "retry limit reached, left alone" : "will retry");
+            }
+            if (exhausted) {
+                probeRetries_.erase(phone.port);
+                leaveAlone(phone);
+            }
+            return false;
+        }
+        probeRetries_.erase(phone.port);
         if (result == kSwitchNotAndroid) {
-            ELOG("UsbLoop", "device %04x:%04x on %s is not an Android phone: left alone", phone.vendor, phone.product,
-                 phone.port.c_str());
+            ELOG("UsbLoop",
+                 "AOA protocol request on %s (bus %u, address %u) returned %d, version %u: device "
+                 "%04x:%04x left alone",
+                 phone.port.c_str(), phone.bus, phone.address, probeResult, protocol, phone.vendor, phone.product);
             leaveAlone(phone);
             return false;
         }
@@ -250,6 +378,7 @@ private:
             return false;
         }
         c.askFailures = 0;
+        knownSwitch_.insert(phone.port);
         ELOG("UsbLoop", "phone %04x:%04x on %s asked to start Android Auto (accessory protocol %u)", phone.vendor,
              phone.product, phone.port.c_str(), protocol);
         ours_.insert(phone.port);
@@ -303,9 +432,13 @@ private:
 
     const UsbLoopSetup& setup_;
     UsbHost& host_;
+    std::map<std::string, ProbeRetry> probeRetries_;
+    std::map<std::string, KnownPhone> known_;
     UsbBridge* bridge_;
     std::string bridgePort_;
     uint32_t bridgeStart_;
+    bool bridgeKnown_;
+    std::set<std::string> knownSwitch_;  // switches backed by a successful protocol response
     // A phone's switch requests taken with no accessory back, by port: for the phone at that address.
     struct Unanswered {
         unsigned address, asks;
@@ -318,6 +451,7 @@ private:
     };
 
     std::set<std::string> ours_;                 // ports whose accessory this loop made, or reset
+    std::map<std::string, unsigned> stale_;      // vanished addresses still visible in sysfs
     std::map<std::string, unsigned> leftAlone_;  // port and address of the devices not to touch again
     std::map<std::string, Unanswered> unanswered_;
     std::map<std::string, PortCounts> counts_;
@@ -325,6 +459,7 @@ private:
     bool quiet_;  // just after a reset: the bus is not looked at
     uint32_t emptySince_;
     bool empty_;  // no phone at the last look
+    std::map<std::string, UsbPhone> observed_;
 };
 
 }  // namespace

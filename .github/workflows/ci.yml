@@ -1,4 +1,4 @@
-# CI needs no copy of the car's system. The full ARM link and QEMU checks still run outside CI.
+# CI compiles ARM and checks link-only SDK outputs; car-library validation remains outside CI.
 name: CI
 
 on:
@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -34,13 +34,7 @@ jobs:
       - name: Install style tools
         run: |
           python3 -m venv /opt/style
-          /opt/style/bin/pip install --quiet -r requirements-style.txt
-      - name: Style
-        run: make style STYLE_TOOLS=/opt/style/bin RUFF=/opt/style/bin/ruff
-      - name: Content
-        run: |
-          git config --global --add safe.directory "$PWD"
-          make verify_core verify_repo
+          /opt/style/bin/pip install --quiet --constraint requirements-dev.txt clang-format ruff
       - name: Restore host compiler cache
         id: host-cache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
@@ -48,12 +42,13 @@ jobs:
           path: .ccache
           key: ccache-debian12-${{ runner.arch }}-normal-${{ hashFiles('Makefile', 'tests/host.mk') }}-${{ github.sha }}
           restore-keys: ccache-debian12-${{ runner.arch }}-normal-${{ hashFiles('Makefile', 'tests/host.mk') }}-
-      - name: PC tests
+      - name: Style, content and PC tests
         id: host-tests
         run: |
+          git config --global --add safe.directory "$PWD"
           export CCACHE_DIR="$PWD/.ccache"
           ccache --zero-stats
-          make -j"$(nproc)" --output-sync=target test-host
+          make -j"$(nproc)" --output-sync=target check STYLE_TOOLS=/opt/style/bin
       - name: Host compiler cache statistics
         if: always() && steps.host-tests.outcome != 'skipped'
         run: CCACHE_DIR="$PWD/.ccache" ccache --show-stats
@@ -110,15 +105,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Build the public ARM toolchain
-        run: |
-          # Quantal's official image is still schema v1, which current Docker cannot pull.
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends skopeo
-          skopeo copy --format v2s2 \
-            docker://docker.io/library/ubuntu@sha256:002fba3e3255af10be97ea26e476692a7ebed0bb074a9ab960b2e7a1526b15d7 \
-            "docker-archive:$RUNNER_TEMP/ubuntu-quantal.tar:ubuntu:12.10"
-          docker load -i "$RUNNER_TEMP/ubuntu-quantal.tar"
-          DOCKER_BUILDKIT=0 docker build -t entrynav2-tc:4.7 toolchain
+        run: docker build -t entrynav2-tc:4.7 toolchain
       - name: Compile ARM objects without the car sysroot
         run: |
           docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" entrynav2-tc:4.7 sh -exc '
@@ -132,4 +119,26 @@ jobs:
             make -j"$(getconf _NPROCESSORS_ONLN)" compile-arm
             arm-linux-gnueabihf-objdump -f platform/main.o tools/aa_supervisor.o hmiapp/entry_aa_app.o
           '
+
+  arm-sdk:
+    name: ARM link-only SDK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install ELF inspection tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends binutils python3-pyelftools
+      - name: Test ARM ELF contract checks
+        run: /usr/bin/python3 -m unittest discover -s tests -p test_sdk.py
+      - name: Build ARM SDK and binaries
+        run: |
+          docker build -t entrynav2-tc:4.7 toolchain
+          docker build -f toolchain/Dockerfile.sdk -t entrynav2-sdk:4.7 toolchain
+          HU_ROOTFS=/nonexistent-rootfs bash toolchain/tc.sh --sdk make -j4 all
+      - name: Check ARM ELF contracts
+        run: |
+          /usr/bin/python3 tools/verify_sdk.py
+          /usr/bin/python3 -m unittest discover -s tests -p test_sdk_artifact.py
 

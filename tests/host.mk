@@ -187,17 +187,19 @@ test-gps-host: run-host-evo-gps
 test-capture-host: run-host-evo-capture
 test-touch-live: run-host-evo-touch-live
 
-.PHONY: run-host-idrive-lookups run-host-update-release run-host-docs
+.PHONY: run-host-idrive-lookups run-host-update-release run-host-docs run-host-make-db
 run-host-idrive-lookups:
 	python3 tests/test_idrive_lookups.py
 run-host-update-release: $(call host-bin,update-package)
 	python3 tests/test_update_release.py $<
 run-host-docs:
 	python3 tests/test_docs.py
+run-host-make-db:
+	python3 tests/test_make_db.py
 
 test-host: test-parsers test-spp-host test-kombi-host test-gps-host test-capture-host test-usb-host test-media-host \
            test-frame-host test-session-host $(addprefix run-host-,$(HOST_UNITS) $(HOST_ONLY_UNITS)) \
-           run-host-idrive-lookups run-host-update-release run-host-docs
+           run-host-idrive-lookups run-host-update-release run-host-docs run-host-make-db
 
 # Disabling address randomization avoids GCC ASan startup failures on some kernels; Docker may refuse it.
 NORAND = $(shell setarch $$(uname -m) -R true 2>/dev/null && echo setarch $$(uname -m) -R)

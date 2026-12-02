@@ -92,15 +92,37 @@ HMI_SRC = hmiapp/entry_aa_app.cpp hmiapp/bmw_framework.cpp hmiapp/app_log.cpp hm
           hmiapp/service_link.cpp hmiapp/car_signals.cpp hmiapp/hold_machine.cpp hmiapp/idrive_coding.cpp \
           hmiapp/idrive_touch.cpp
 HMI_OBJ = $(HMI_SRC:.cpp=.o)
+LIVE_DATA_OBJ = hmiapp/live_data_app.o hmiapp/bmw_framework.o
 HMI_LIBDIRS = -L$(SYSROOT)/opt/hmi/lib -Wl,-rpath-link,$(SYSROOT)/opt/hmi/lib
 compile-arm: $(ARM_OBJ) $(HMI_OBJ)
 
 hmiapp: hmiapp/libEntryAad.so
-$(HMI_OBJ): hmiapp/%.o: hmiapp/%.cpp
+$(sort $(HMI_OBJ) $(LIVE_DATA_OBJ)): hmiapp/%.o: hmiapp/%.cpp
 	$(CXX) $(CXXFLAGS) -fPIC -fvisibility=hidden -fvisibility-inlines-hidden -MMD -MP -c $< -o $@
 hmiapp/libEntryAad.so: $(HMI_OBJ)
 	$(CXX) $(CXXFLAGS) -fPIC -shared -Wl,-soname,libEntryAad.so $^ -o $@ \
 	    $(HARDEN_LDFLAGS) $(LDSHLIB) $(HMI_LIBDIRS) -l:libAppFramework.A.so -l:libCoreFramework.A.so -lpthread -lrt -ldl
+
+# Reference-firmware prototype only; not included in all or release packages.
+.PHONY: live-data-prototype live-data-texts
+live-data-prototype: hmiapp/libEntryLiveData.so
+live-data-texts: hmiapp/EntryLiveData_ALL_Texts.zip
+hmiapp/libEntryLiveData.so: $(LIVE_DATA_OBJ)
+	$(CXX) $(CXXFLAGS) -fPIC -shared -Wl,-z,defs,-soname,libEntryLiveData.so $^ -o $@ \
+	    $(LDSHLIB) $(HMI_LIBDIRS) -l:libAppFramework.A.so -l:libCoreFramework.A.so -ldl -lrt
+hmiapp/EntryLiveData_ALL_Texts.zip: hmiapp/make_db.py
+	python3 $< hmiapp/res hmiapp --live-data
+
+# SDK-only strict link: the HMI supplies clock_gettime through librt, so resolve it for this throwaway link.
+.PHONY: sdk-link-check
+sdk-link-check: hmiapp/libEntryAad.so
+	$(CXX) $(CXXFLAGS) -fPIC -shared -Wl,-z,defs $(HMI_OBJ) -o hmiapp/sdk-link-check.so \
+	    $(LDSHLIB) $(HMI_LIBDIRS) -l:libAppFramework.A.so -l:libCoreFramework.A.so -lpthread -ldl -lrt
+	arm-linux-gnueabihf-readelf --dyn-syms -W hmiapp/libEntryAad.so | \
+	    awk '$$7 == "UND" && $$5 == "GLOBAL" { sub(/@.*/, "", $$8); print $$8 }' | sort > hmiapp/sdk-imports.txt
+	arm-linux-gnueabihf-readelf --dyn-syms -W hmiapp/sdk-link-check.so | \
+	    awk '$$7 == "UND" && $$5 == "GLOBAL" { sub(/@.*/, "", $$8); print $$8 }' | sort > hmiapp/sdk-checked-imports.txt
+	diff -u hmiapp/sdk-imports.txt hmiapp/sdk-checked-imports.txt
 
 # Read-only diagnostics, run by hand on the car; neither is part of a release.
 dev-tools: evo-check evo-capture
@@ -129,6 +151,7 @@ style:
 	$(RUFF) check .
 	$(SHELLCHECK) -s sh -S style .githooks/pre-push
 	$(SHELLCHECK) -S style toolchain/tc.sh
+	$(SHELLCHECK) -s sh -S style toolchain/make-sdk-stubs.sh
 check: style verify_core verify_repo test-host
 
 include tests/host.mk
@@ -232,7 +255,8 @@ test-wireless-lifecycle-arm-build: $(CORE_OBJ) $(LIFECYCLE_OBJ)
 clean:
 	rm -f $(ARM_OBJ) $(ARM_OBJ:.o=.d) $(HMI_OBJ) $(HMI_OBJ:.o=.d) entry-aad aa-supervisor evo-check evo-capture \
 	    hmiapp/libEntryAad.so hmiapp/EntryAad_ALL_Texts.zip hmiapp/EntryAad_ALL_Images.zip \
+	    hmiapp/live_data_app.o hmiapp/live_data_app.d hmiapp/libEntryLiveData.so hmiapp/EntryLiveData_ALL_Texts.zip \
 	    tests/test-* tests/evo-check-host tests/*.so
 	rm -rf tests/build-host
 
--include $(ARM_OBJ:.o=.d) $(HMI_OBJ:.o=.d)
+-include $(ARM_OBJ:.o=.d) $(HMI_OBJ:.o=.d) $(LIVE_DATA_OBJ:.o=.d)

@@ -14,8 +14,13 @@ namespace {
 
 std::vector<fake::Phone*> g_phones;
 std::atomic<unsigned> g_refused(0);  // opens of a device that is no phone of the test
+std::atomic<bool> g_missingNode(false);
 
 evo::UsbDevice* openFake(unsigned bus, unsigned address) {
+    if (g_missingNode.exchange(false)) {
+        errno = ENOENT;
+        return nullptr;
+    }
     for (size_t i = 0; i < g_phones.size(); ++i) {
         if (g_phones[i]->busNumber == bus && g_phones[i]->address == address) {
             return new fake::Device(*g_phones[i]);
@@ -50,11 +55,11 @@ struct Run {
     Host host;
     evo::UsbLoopSetup setup;
     pthread_t thread;
-    explicit Run(const fake::Bus& bus, const char* port = "") {
+    explicit Run(const fake::Bus& bus, const char* port = "", unsigned turnMs = 50) {
         setup.sysfs = bus.root.c_str();
         setup.port = port;
         setup.open = openFake;
-        setup.turnMs = 50;
+        setup.turnMs = turnMs;
         setup.afterResetMs = 100;
         setup.returnMs = 200;
         g_refused = 0;
@@ -135,6 +140,137 @@ void otherDevices() {
     CHECK(g_refused == 0 && run.host.handed == 0);
 }
 
+void temporaryProbeFailure() {
+    fake::Bus bus;
+    fake::Phone phone;
+    phone.probeFailures = 3;
+    g_phones.assign(1, &phone);
+    phone.plug(bus, "1-1");
+    Run run(bus);
+    CHECK(run.handed(1));
+    CHECK(phone.count(&fake::Phone::protocolAsked) == 4 && phone.count(&fake::Phone::started) == 1);
+    run.end();
+}
+
+void probeRetriesAreBounded() {
+    fake::Bus bus;
+    fake::Phone phone;
+    phone.probeFailures = 100;
+    g_phones.assign(1, &phone);
+    phone.plug(bus, "1-1");
+    Run run(bus);
+    CHECK(fake::within(2000, [&]() { return phone.count(&fake::Phone::protocolAsked) == 4; }));
+    usleep(500000);
+    CHECK(phone.count(&fake::Phone::protocolAsked) == 4 && phone.count(&fake::Phone::started) == 0 &&
+          run.host.handed == 0);
+    run.end();
+}
+
+void probeRetriesResetOnNewAddress() {
+    fake::Bus bus;
+    fake::Phone first, replacement;
+    first.probeFailures = 100;
+    replacement.address = 40;
+    replacement.probeFailures = 3;
+    g_phones.clear();
+    g_phones.push_back(&first);
+    g_phones.push_back(&replacement);
+    first.plug(bus, "1-1");
+    Run run(bus, "", 300);
+    CHECK(fake::within(2000, [&]() { return first.count(&fake::Phone::protocolAsked) == 2; }));
+    replacement.plug(bus, "1-1");
+    CHECK(run.handed(1));
+    CHECK(replacement.count(&fake::Phone::protocolAsked) == 4 && replacement.count(&fake::Phone::started) == 1);
+    run.end();
+}
+
+void probeRetriesResetOnUnplug() {
+    fake::Bus bus;
+    fake::Phone phone;
+    phone.probeFailures = 6;
+    g_phones.assign(1, &phone);
+    phone.plug(bus, "1-1");
+    Run run(bus, "", 300);
+    CHECK(fake::within(2000, [&]() { return phone.count(&fake::Phone::protocolAsked) == 3; }));
+    bus.remove("1-1");
+    usleep(700000);
+    phone.plug(bus, "1-1");
+    CHECK(run.handed(1));
+    CHECK(phone.count(&fake::Phone::protocolAsked) == 7 && phone.count(&fake::Phone::started) == 1);
+    run.end();
+}
+
+void endSpokenSession(Run& run, fake::Phone& phone) {
+    phone.say(std::vector<uint8_t>(1, 0x42));
+    uint8_t byte;
+    CHECK(recv(run.host.fd, &byte, 1, MSG_WAITALL) == 1);
+    run.host.endSession();
+}
+
+void knownPhoneStall(unsigned failures, bool succeeds) {
+    fake::Bus bus;
+    fake::Phone phone;
+    g_phones.assign(1, &phone);
+    phone.plug(bus, "1-1");
+    Run run(bus);
+    CHECK(run.handed(1));
+    phone.failProbes(failures, -EPIPE);
+    endSpokenSession(run, phone);
+    if (succeeds) {
+        CHECK(run.handed(2));
+        CHECK(phone.count(&fake::Phone::protocolAsked) == failures + 2);
+    } else {
+        CHECK(fake::within(5000, [&]() { return phone.count(&fake::Phone::protocolAsked) == 5; }));
+        usleep(500000);
+        CHECK(phone.count(&fake::Phone::protocolAsked) == 5 && run.host.handed == 1);
+    }
+    run.end();
+}
+
+void differentPhoneStall() {
+    fake::Bus bus;
+    fake::Phone first, other;
+    other.address = 40;
+    other.vendor = 0x1234;
+    other.android = false;
+    g_phones.clear();
+    g_phones.push_back(&first);
+    g_phones.push_back(&other);
+    first.plug(bus, "1-1");
+    Run run(bus);
+    CHECK(run.handed(1));
+    endSpokenSession(run, first);
+    other.plug(bus, "1-1");
+    CHECK(fake::within(3000, [&]() { return other.count(&fake::Phone::protocolAsked) == 1; }));
+    usleep(500000);
+    CHECK(other.count(&fake::Phone::protocolAsked) == 1);
+    run.end();
+}
+
+void longSessionRenewsKnownPhone() {
+    fake::Bus bus;
+    fake::Phone phone;
+    g_phones.assign(1, &phone);
+    phone.plug(bus, "1-1");
+    Run run(bus);
+    CHECK(run.handed(1));
+    usleep(31000000);
+    phone.failProbes(1, -EPIPE);
+    endSpokenSession(run, phone);
+    CHECK(run.handed(2));
+    CHECK(phone.count(&fake::Phone::protocolAsked) == 3);
+    endSpokenSession(run, phone);
+    bus.remove("1-1");
+    usleep(32000000);
+    phone.failProbes(2, -EPIPE);
+    phone.address = 40;
+    phone.plug(bus, "1-1");
+    CHECK(fake::within(3000, [&]() { return phone.count(&fake::Phone::protocolAsked) == 4; }));
+    usleep(500000);
+    CHECK(phone.count(&fake::Phone::protocolAsked) == 4 && run.host.handed == 2);
+    run.end();
+}
+
 void onePortOnly() {
     fake::Bus bus;
     fake::Phone phone;
@@ -179,6 +315,52 @@ void heldInterface() {
     }
 }
 
+void resetAddressDisappears() {
+    fake::Bus bus;
+    fake::Phone phone;
+    phone.held = true;
+    phone.resetGoneAt = 2;
+    phone.resetGoneReenumerates = true;
+    g_phones.assign(1, &phone);
+    phone.plug(bus, "1-1");
+    Run run(bus);
+    CHECK(run.handed(1));
+    CHECK(phone.count(&fake::Phone::resets) == 2 && phone.count(&fake::Phone::started) == 3);
+    run.end();
+}
+
+void staleAddressIsNotRetried() {
+    fake::Bus bus;
+    fake::Phone phone;
+    phone.resetGoneAt = 1;
+    g_phones.assign(1, &phone);
+    phone.plug(bus, "1-1", true);
+    Run run(bus);
+    CHECK(fake::within(2000, [&]() { return phone.count(&fake::Phone::resets) == 1; }));
+    usleep(1000000);
+    CHECK(phone.count(&fake::Phone::resets) == 1 && phone.count(&fake::Phone::opens) == 1);
+    phone.address = 40;
+    phone.plug(bus, "1-1");
+    CHECK(run.handed(1));
+    run.end();
+}
+
+void missingUsbfsNode() {
+    fake::Bus bus;
+    fake::Phone phone;
+    g_phones.assign(1, &phone);
+    phone.plug(bus, "1-1", true);
+    g_missingNode = true;
+    Run run(bus);
+    usleep(700000);
+    CHECK(phone.count(&fake::Phone::opens) == 0 && run.host.handed == 0);
+    phone.address = 40;
+    phone.plug(bus, "1-1", true);
+    CHECK(run.handed(1));
+    CHECK(phone.count(&fake::Phone::resets) == 1);
+    run.end();
+}
+
 // A phone that takes the request to start as an accessory but never becomes one: asked 5 times, then left alone until
 // it is plugged in again, without a reset. Before, it was asked again after each wait, for ever.
 void neverSwitches() {
@@ -197,6 +379,46 @@ void neverSwitches() {
     phone.address = 30;
     phone.plug(bus, "1-1");
     CHECK(run.handed(1) && phone.count(&fake::Phone::started) == 6);
+    run.end();
+}
+
+void quickReplugAfterResetLimit() {
+    fake::Bus bus;
+    fake::Phone held, replacement;
+    held.held = true;
+    replacement.address = 40;
+    g_phones.clear();
+    g_phones.push_back(&held);
+    g_phones.push_back(&replacement);
+    held.plug(bus, "1-1");
+    Run run(bus);
+    CHECK(fake::within(10000, [&]() { return held.count(&fake::Phone::claims) == 40; }));
+    usleep(300000);  // the last held interface reaches the reset limit
+    CHECK(held.count(&fake::Phone::resets) == 3 && run.host.handed == 0);
+    const unsigned opens = held.count(&fake::Phone::opens);
+    usleep(300000);
+    CHECK(held.count(&fake::Phone::opens) == opens);
+    replacement.plug(bus, "1-1", true);
+    CHECK(run.handed(1));
+    CHECK(replacement.count(&fake::Phone::resets) == 1 && replacement.count(&fake::Phone::started) == 1);
+    run.end();
+}
+
+void resetLimitIsPerPort() {
+    fake::Bus bus;
+    fake::Phone first, second;
+    first.held = second.held = true;
+    second.address = 40;
+    g_phones.clear();
+    g_phones.push_back(&first);
+    g_phones.push_back(&second);
+    first.plug(bus, "1-1");
+    Run run(bus);
+    CHECK(fake::within(10000, [&]() { return first.count(&fake::Phone::claims) == 40; }));
+    usleep(300000);
+    second.plug(bus, "1-2", true);
+    CHECK(fake::within(4000, [&]() { return second.count(&fake::Phone::resets) >= 1; }));
+    CHECK(first.count(&fake::Phone::resets) == 3);
     run.end();
 }
 
@@ -228,9 +450,22 @@ int main() {
     phonePluggedIn();
     staleAccessory();
     otherDevices();
+    temporaryProbeFailure();
+    probeRetriesAreBounded();
+    probeRetriesResetOnNewAddress();
+    probeRetriesResetOnUnplug();
+    knownPhoneStall(2, true);
+    knownPhoneStall(20, false);
+    differentPhoneStall();
+    longSessionRenewsKnownPhone();
     onePortOnly();
     heldInterface();
+    resetAddressDisappears();
+    staleAddressIsNotRetried();
+    missingUsbfsNode();
     neverSwitches();
+    quickReplugAfterResetLimit();
+    resetLimitIsPerPort();
     busyService();
     fflush(stdout);
     dup2(console, 1);
