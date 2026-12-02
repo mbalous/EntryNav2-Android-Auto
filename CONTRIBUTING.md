@@ -61,11 +61,16 @@ fermeture.
 |---|---|---|
 | PC, comme la CI | `make check` | `g++`, `libssl-dev`, `libdbus-1-dev`, `protobuf-compiler`, `python3-protobuf`, clang-format 18.1.8 et ruff 0.6.9 (`pip install -r requirements-dev.txt`) |
 | PC, mémoire et UB | `make test-host-sanitizers` | `g++` avec ASan/UBSan, `libssl-dev` ; tests des trames et de la session, détection des fuites active |
+| ARM compile-only (CI) | `make compile-arm` inside `entrynav2-tc:4.7` | Docker and the image's public headers; no copy of the head unit system |
 | ARM | `bash toolchain/tc.sh make -j4 all hmiapp test-arm-all` | Docker, la copie du système de la voiture |
 | ARM SDK, hors publication | `bash toolchain/tc.sh --sdk make -j4 all` puis `python3 tools/verify_sdk.py` | Images Docker `entrynav2-tc:4.7` et `entrynav2-sdk:4.7` ([README](README.md#building-from-source)), `pyelftools`, `readelf` ; pas de copie du système |
 | ARM sous QEMU | `python3 -I tests/run_qemu.py` | `qemu-user`, la copie du système |
 | Programmes validés | `make verify_binary verify_wireless` | idem |
 | Procédure d'installation | les commandes de [docs/INSTALLATION.md](docs/INSTALLATION.md), avec la BusyBox de la voiture sous QEMU | idem |
+
+Host tests support `make -jN`. Normal and sanitized binaries are kept in `tests/build-host/normal/` and
+`tests/build-host/sanitized/`, respectively. `HOST_CACHE=ccache` is optional for local builds. The ARM compile-only
+check uses GCC 4.7 but does not replace linking against the head unit libraries or testing under QEMU.
 
 Les résultats SDK sont isolés dans `artifacts/sdk/` : ils ne passent pas par la publication. Le contrôle ELF ne
 remplace ni le chargement avec les bibliothèques de la voiture ni l'essai en voiture. Si la compilation de référence

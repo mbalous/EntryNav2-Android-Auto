@@ -41,6 +41,7 @@ __pycache__/
 !/tests/*.c
 !/tests/*.cpp
 !/tests/*.hpp
+!/tests/host.mk
 !/tests/*.py
 !/tests/fixtures/
 
