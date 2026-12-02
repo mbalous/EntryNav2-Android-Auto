@@ -154,20 +154,33 @@ Auto occupe lui-même l'emplacement des BMW Apps (`takes SPP 0` dans le journal 
 pas de ligne `[WifiLink]`.
 
 Avant chaque échange Wi-Fi avec le téléphone, le service demande au point d'accès de la voiture de ne plus proposer
-U-APSD, une économie d'énergie du téléphone, et écrit une ligne `car access point:` (journal du service, toujours) :
+U-APSD, une économie d'énergie du téléphone, ni le 802.11n (sur une X1 F48, des trames acquittées par la voiture se
+perdaient à l'intérieur pendant les saccades, [#203](https://github.com/Jiraiya43/EntryNav2-Android-Auto/issues/203) ;
+le réglage vaut pour tout le Wi-Fi de la voiture et limite son débit à 54 Mbit/s), et écrit une ligne
+`car access point:` (journal du service, toujours) :
 
 | Fin de la ligne | Sens |
 |---|---|
-| `beacon rebuilt: the phone joins without it` | Fait : le téléphone rejoint le Wi-Fi sans U-APSD |
+| `beacon rebuilt: the phone joins without them` | Fait : le téléphone rejoint le Wi-Fi sans U-APSD ni 802.11n |
 | `disconnected once and joins again without it` | Fait : un appareil était déjà sur le Wi-Fi de la voiture (téléphone qui l'a rejoint tout seul, téléphone revenu, ordinateur, iPhone en CarPlay) ; il est déconnecté une fois et le rejoint aussitôt sans U-APSD |
 | `beacon already rebuilt for this hostapd start` | Déjà fait depuis le dernier démarrage du point d'accès, même par un service arrêté puis relancé depuis : le réglage seul, sans reconstruire la balise une seconde fois |
 | `beacon left, nobody disconnected` | Un appareil était déjà sur le Wi-Fi, mais le démarrage du point d'accès n'a pas pu être reconnu : personne n'est déconnecté (sinon ce serait à chaque échange), et cet appareil garde U-APSD jusqu'à sa prochaine connexion |
 | `RELOAD refused` | hostapd a pris le réglage mais refusé de reconstruire sa balise, sans déconnecter personne : le téléphone peut encore demander U-APSD ; redemandé au prochain échange |
 | `RELOAD not answered` | hostapd n'a pas répondu à temps : la balise a pu être reconstruite ; pas redemandé avant le prochain démarrage du point d'accès, pour ne pas déconnecter le téléphone à chaque échange |
-| `left on` | hostapd a refusé le réglage ou n'a pas répondu : rien n'a changé |
+| `left on` | hostapd a refusé un des deux réglages ou n'a pas répondu : la balise n'est pas reconstruite |
+| `no station on 802.11n` | Vérifié à la connexion du téléphone : personne sur le Wi-Fi de la voiture n'est en 802.11n |
+| `a station on 802.11n (rebuild …)` | Un appareil est en 802.11n à la connexion du téléphone : la balise est reconstruite, la connexion refusée, le téléphone revient (deux fois de suite au plus) |
+| `still on 802.11n after 2 rebuilds` | Toujours en 802.11n après deux reconstructions : la session démarre ainsi |
+| `802.11n not checked` | La liste des stations (debugfs) est illisible : rien n'est vérifié |
+
+La ligne est écrite au démarrage du service, avant chaque échange Wi-Fi avec un téléphone et, pour la vérification, à
+chaque connexion sans fil du téléphone.
 
 Le réglage est fait dans la mémoire de hostapd, jamais dans un fichier de la voiture : un redémarrage de l'unité, ou
 de hostapd par le système, remet celui de BMW.
+
+Ce réglage ne suffit pas toujours : ce hostapd accorde encore le 802.11n à un appareil qui le demande (téléphone qui a
+gardé l'ancienne balise), d'où la vérification à la connexion du téléphone.
 
 ### Silences du téléphone et espacement des images
 
@@ -195,11 +208,15 @@ cd /var/local/data/AA && rm -f maintenance app.log app.old.log service.log servi
 
 ## Garde-fou
 
-Si l'iDrive redémarre trois fois en 15 minutes, chaque fois moins de 2 minutes après avoir chargé l'appli, celle-ci ne
-se lance plus et l'iDrive repart sans elle : le fichier `/var/local/data/AA/app-guard` compte ces démarrages, et
-s'efface tout seul après 2 minutes sans incident. Seuls ceux des 15 dernières minutes comptent : l'appli se relance
-d'elle-même à un démarrage de l'iDrive 15 minutes plus tard (et si la cause est toujours là, l'iDrive peut redémarrer
-encore trois fois). Le fichier `app.disable`, posé à la main, garde l'appli éteinte. Pour la réactiver tout de suite,
+Si l'iDrive tombe trois fois en 15 minutes moins de 30 secondes après avoir chargé l'appli, celle-ci ne se lance
+plus et l'iDrive repart sans elle : le fichier `/var/local/data/AA/app-guard` compte ces chargements, et s'efface tout
+seul après 2 minutes sans incident. Un chargement suivi de 30 secondes de marche ne compte plus, sauf si l'iDrive
+redémarre ensuite sans que l'unité redémarre : une voiture garée réveille l'unité environ une minute plusieurs fois
+par nuit, et ces réveils coupaient l'appli au matin ([#261](https://github.com/Jiraiya43/EntryNav2-Android-Auto/issues/261)). Chaque ligne du fichier donne la date, le démarrage
+de l'unité (`/proc/sys/kernel/random/boot_id`) et 1 si le chargement a tenu. Seuls ceux des 15 dernières minutes
+comptent : l'appli se relance d'elle-même à un démarrage de l'iDrive 15 minutes plus tard (et si la cause est
+toujours là, l'iDrive peut tomber encore trois fois). Le démarrage automatique a la même garde (`bootguard`), un
+démarrage suivi de 15 secondes de marche ne comptant plus. Le fichier `app.disable`, posé à la main, garde l'appli éteinte. Pour la réactiver tout de suite,
 après avoir trouvé la cause :
 
 ```sh
@@ -209,10 +226,13 @@ reboot
 
 ## Redémarrer l'unité (essai)
 
-Voiture à l'arrêt, `aa-supervisor --reboot` redémarre l'unité comme après une mise à jour par clé USB : redémarrage
-propre demandé au processeur de l'unité (Cortex-M4), comme un outil de diagnostic BMW, sinon le redémarrage d'avant
+Voiture à l'arrêt, `aa-supervisor --reboot` redémarre l'unité comme après une mise à jour par clé USB : remise à
+zéro demandée au processeur de l'unité (Cortex-M4), comme un outil de diagnostic BMW, sinon le redémarrage d'avant
 (`/sbin/reboot`, environ 3 minutes d'écran noir) ; refusé pendant une mise à jour ou après une mise à jour coupée
-(`update-pending`). C'est un essai, jamais fait en voiture : ce qu'il fait s'affiche à chaque étape.
+(`update-pending`). Essayé sur la G20 de référence : l'unité repart environ une seconde après la demande, sans arrêt
+des services, comme après un codage par un outil BMW ; tout est écrit sur la flash juste avant. Ce qu'il fait
+s'affiche à chaque étape. Après une mise à jour par clé USB, ces lignes s'ajoutent aussi à
+`/var/local/data/AA/update-report.txt` (« restart: »).
 
 ```sh
 LD_LIBRARY_PATH=/usr/local/lib:/opt/hmi/lib:/usr/lib:/lib /opt/aa/aa-supervisor --reboot
