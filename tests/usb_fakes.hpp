@@ -19,6 +19,7 @@
 
 #include <cerrno>
 #include <deque>
+#include <mutex>
 #include <set>
 #include <string>
 #include <vector>
@@ -48,6 +49,8 @@ inline uint32_t nowMs() {
 // The kernel's list of USB devices, in a temporary folder.
 struct Bus {
     std::string root;
+    // Re-enumerations may nest operations, but must not delete another writer's directories.
+    std::recursive_mutex mu;
 
     Bus() {
         char path[] = "/tmp/entry-aad-usb-XXXXXX";
@@ -57,6 +60,7 @@ struct Bus {
     ~Bus() { nftw(root.c_str(), removeEntry, 8, FTW_DEPTH | FTW_PHYS); }
 
     void put(const std::string& folder, const char* name, const std::string& text) {
+        std::lock_guard<std::recursive_mutex> lock(mu);
         const std::string path = root + "/" + folder;
         mkdir(path.c_str(), 0700);
         FILE* f = fopen((path + "/" + name).c_str(), "w");
@@ -71,6 +75,7 @@ struct Bus {
     }
     // Unplugged: the device and its interfaces go.
     void remove(const std::string& port) {
+        std::lock_guard<std::recursive_mutex> lock(mu);
         std::vector<std::string> gone;
         DIR* dir = opendir(root.c_str());
         CHECK(dir != nullptr);
@@ -88,6 +93,7 @@ struct Bus {
     // A device with one interface of that class.
     void device(const std::string& port, unsigned bus, unsigned address, unsigned vendor, unsigned product,
                 unsigned deviceClass, unsigned interfaceClass) {
+        std::lock_guard<std::recursive_mutex> lock(mu);
         remove(port);
         put(port, "busnum", number("%u", bus));
         put(port, "devnum", number("%u", address));
@@ -99,6 +105,7 @@ struct Bus {
     }
     // A phone in accessory mode: interface 0 with its two bulk endpoints, as the kernel shows them.
     void accessory(const std::string& port, unsigned bus, unsigned address) {
+        std::lock_guard<std::recursive_mutex> lock(mu);
         device(port, bus, address, 0x18d1, 0x2d01, 0, 0xff);
         const std::string interface = port + ":1.0";
         put(interface, "bInterfaceSubClass", "ff");

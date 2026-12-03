@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Android phones on a fake USB bus: which devices are asked, the accessory's endpoints, the switch requests, the
 // setting file.
+#include <atomic>
+#include <thread>
+
 #include "usb_accessory.hpp"
 #include "usb_fakes.hpp"
 
@@ -66,6 +69,34 @@ void endpoints() {
     CHECK(!evo::readAccessoryEndpoints(bus.root.c_str(), "1-2", found));
     bus.put("1-1:1.0/ep_01", "bmAttributes", "03");
     CHECK(!evo::readAccessoryEndpoints(bus.root.c_str(), "1-1", found));
+}
+
+void concurrentBusChanges() {
+    fake::Bus bus;
+    std::atomic<bool> start(false);
+    std::thread switching([&]() {
+        while (!start.load()) {
+            std::this_thread::yield();
+        }
+        for (unsigned i = 0; i < 200; ++i) {
+            bus.accessory("1-1", 1, 3);
+        }
+    });
+    std::thread unplugging([&]() {
+        while (!start.load()) {
+            std::this_thread::yield();
+        }
+        for (unsigned i = 0; i < 200; ++i) {
+            bus.remove("1-1");
+            bus.device("1-1", 1, 2, 0x04e8, 0x6860, 0, 6);
+        }
+    });
+    start = true;
+    switching.join();
+    unplugging.join();
+    bus.accessory("1-1", 1, 3);
+    evo::AccessoryEndpoints found;
+    CHECK(evo::readAccessoryEndpoints(bus.root.c_str(), "1-1", found));
 }
 
 void switchRequests() {
@@ -145,6 +176,7 @@ int main() {
     portNames();
     whoIsAsked();
     endpoints();
+    concurrentBusChanges();
     switchRequests();
     settingFile();
     puts("PASS USB accessory: port names, devices asked and left alone, endpoints, switch requests, setting file");
