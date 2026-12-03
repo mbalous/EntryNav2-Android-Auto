@@ -34,10 +34,13 @@ evo::UsbDevice* openFake(unsigned bus, unsigned address) {
 struct Host : evo::UsbHost {
     std::atomic<bool> stop, busy;
     std::atomic<int> fd;
-    std::atomic<unsigned> handed;
-    Host() : stop(false), busy(false), fd(-1), handed(0) {}
+    std::atomic<unsigned> handed, turns;
+    Host() : stop(false), busy(false), fd(-1), handed(0), turns(0) {}
     bool stopRequested() override { return stop; }
-    bool projectionBusy() override { return busy; }
+    bool projectionBusy() override {
+        ++turns;
+        return busy;
+    }
     void usbPhoneReady(int socket) override {
         fd = socket;
         busy = true;
@@ -393,7 +396,9 @@ void quickReplugAfterResetLimit() {
     held.plug(bus, "1-1");
     Run run(bus);
     CHECK(fake::within(10000, [&]() { return held.count(&fake::Phone::claims) == 40; }));
-    usleep(300000);  // the last held interface reaches the reset limit
+    // The next turn records the reset limit; the turn after that confirms it completed.
+    const unsigned turns = run.host.turns;
+    CHECK(fake::within(4000, [&]() { return run.host.turns >= turns + 2; }));
     CHECK(held.count(&fake::Phone::resets) == 3 && run.host.handed == 0);
     const unsigned opens = held.count(&fake::Phone::opens);
     usleep(300000);

@@ -73,6 +73,22 @@ struct Bus {
         snprintf(text, sizeof(text), format, value);
         return text;
     }
+    bool hasDevice(const std::string& port, unsigned bus, unsigned address) {
+        std::lock_guard<std::recursive_mutex> lock(mu);
+        const std::string path = root + "/" + port;
+        FILE* busFile = fopen((path + "/busnum").c_str(), "r");
+        FILE* addressFile = fopen((path + "/devnum").c_str(), "r");
+        unsigned foundBus = 0, foundAddress = 0;
+        const bool found = busFile && addressFile && fscanf(busFile, "%u", &foundBus) == 1 &&
+                           fscanf(addressFile, "%u", &foundAddress) == 1;
+        if (busFile) {
+            fclose(busFile);
+        }
+        if (addressFile) {
+            fclose(addressFile);
+        }
+        return found && foundBus == bus && foundAddress == address;
+    }
     // Unplugged: the device and its interfaces go.
     void remove(const std::string& port) {
         std::lock_guard<std::recursive_mutex> lock(mu);
@@ -231,11 +247,16 @@ class Device : public evo::UsbDevice {
 public:
     explicit Device(Phone& phone) : phone_(phone) {
         Lock lock(phone_.mu);
+        address_ = phone_.address;
         ++phone_.opens;
     }
     int control(uint8_t type, uint8_t request, uint16_t, uint16_t index, uint8_t* data, uint16_t size,
                 unsigned) override {
         Lock lock(phone_.mu);
+        std::unique_lock<std::recursive_mutex> busLock = lockBus();
+        if (!present()) {
+            return -ENODEV;
+        }
         if (request == 51) {
             ++phone_.protocolAsked;
             phone_.strings.clear();  // a new identification starts
@@ -270,6 +291,11 @@ public:
     }
     bool claimInterface(unsigned number) override {
         Lock lock(phone_.mu);
+        std::unique_lock<std::recursive_mutex> busLock = lockBus();
+        if (!present()) {
+            errno = ENODEV;
+            return false;
+        }
         CHECK(number == 0);
         ++phone_.claims;
         if (phone_.claimErrno != 0) {
@@ -289,6 +315,11 @@ public:
     }
     bool reset() override {
         Lock lock(phone_.mu);
+        std::unique_lock<std::recursive_mutex> busLock = lockBus();
+        if (!present()) {
+            errno = ENODEV;
+            return false;
+        }
         ++phone_.resets;
         phone_.strings.clear();
         if (phone_.resets == phone_.resetGoneAt) {
@@ -371,7 +402,18 @@ public:
     short waitEvents() const override { return POLLIN; }
 
 private:
+    // Keep the presence check and operation atomic with fake unplug and re-enumeration.
+    std::unique_lock<std::recursive_mutex> lockBus() {
+        return phone_.bus ? std::unique_lock<std::recursive_mutex>(phone_.bus->mu)
+                          : std::unique_lock<std::recursive_mutex>();
+    }
+    bool present() const {
+        return phone_.address == address_ &&
+               (!phone_.bus || phone_.bus->hasDevice(phone_.port, phone_.busNumber, address_));
+    }
+
     Phone& phone_;
+    unsigned address_;
     std::vector<evo::UsbTransfer*> pending_;
     std::set<evo::UsbTransfer*> cancelled_;
 };

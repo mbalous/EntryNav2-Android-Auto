@@ -99,6 +99,21 @@ void concurrentBusChanges() {
     CHECK(evo::readAccessoryEndpoints(bus.root.c_str(), "1-1", found));
 }
 
+void oldDeviceCannotResetReplacement() {
+    fake::Bus bus;
+    fake::Phone oldPhone, replacement;
+    oldPhone.plug(bus, "1-1", true);
+    fake::Device oldDevice(oldPhone);
+    replacement.address = 40;
+    replacement.plug(bus, "1-1", true);
+    uint8_t protocol[2];
+    CHECK(oldDevice.control(0xc0, 51, 0, 0, protocol, sizeof(protocol), 0) == -ENODEV);
+    CHECK(!oldDevice.claimInterface(0) && errno == ENODEV);
+    CHECK(!oldDevice.reset() && errno == ENODEV);
+    evo::UsbPhone found;
+    CHECK(evo::readUsbDevice(bus.root.c_str(), "1-1", found) && found.address == 40 && found.accessory);
+}
+
 void switchRequests() {
     fake::Phone phone;
     {
@@ -177,6 +192,7 @@ int main() {
     whoIsAsked();
     endpoints();
     concurrentBusChanges();
+    oldDeviceCannotResetReplacement();
     switchRequests();
     settingFile();
     puts("PASS USB accessory: port names, devices asked and left alone, endpoints, switch requests, setting file");
