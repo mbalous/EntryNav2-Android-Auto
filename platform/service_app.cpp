@@ -566,18 +566,6 @@ void ServiceApp::startProjection(int fd, bool overUsb) {
     pthread_mutex_unlock(&a->mu);
     ELOG("ServiceApp", "phone %s connection received; preparing the video and the AA session", overUsb ? "USB" : "TCP");
     a->session.stop();  // join callbacks before destroying/reinitializing video buffers
-    if (!overUsb && a->phoneMustRejoin()) {
-        close(fd);
-        a->server.notifySessionEnded();
-        pthread_mutex_lock(&a->mu);
-        a->tcpPreparing = false;
-        // Not a session lost without ByeBye, but counted with them on purpose: the wireless loop then drops the
-        // Bluetooth link the phone kept, and the phone starts again with the rebuilt beacon.
-        ++a->lostWireless;
-        pthread_mutex_unlock(&a->mu);
-        pthread_mutex_unlock(&a->connectMu);
-        return;
-    }
     a->audioPlayer.stop();
     a->session.setAudioCallbacks(nullptr, nullptr, nullptr);
     if (a->audioRouteUsed) {
@@ -603,6 +591,18 @@ void ServiceApp::startProjection(int fd, bool overUsb) {
         a->audioRouteUsed = false;
         a->audioCleanupRequested = false;
         a->audioRoute.enable(overUsb);
+    }
+    if (!overUsb && a->phoneMustRejoin()) {
+        close(fd);
+        a->server.notifySessionEnded();
+        pthread_mutex_lock(&a->mu);
+        a->tcpPreparing = false;
+        // Not a session lost without ByeBye, but counted with them on purpose: the wireless loop then drops the
+        // Bluetooth link the phone kept, and the phone starts again with the rebuilt beacon.
+        ++a->lostWireless;
+        pthread_mutex_unlock(&a->mu);
+        pthread_mutex_unlock(&a->connectMu);
+        return;
     }
     bool videoOk = true;
     if (a->videoEnabled) {
