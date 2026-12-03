@@ -141,11 +141,11 @@ public:
     unsigned sppLinks, tcpLinks, usbLinks;
     std::atomic<unsigned> videoFrames;  // counted on the session thread without mu
     bool wppReply, wppAccepted;
-    bool projectionOverUsb;  // the last session came over USB (its loss is not the wireless loop's business)
+    bool projectionOverUsb;          // the last session came over USB (its loss is not the wireless loop's business)
     bool directAudio, audioBlocked;  // under mu: persistent audio failure requires a service restart
     bool audioRouteUsed, audioCleanupRequested;  // under connectMu: cleanup before another session
-    unsigned lostWireless;   // wireless sessions ended without ByeBye, and connections refused for 802.11n (#203)
-    unsigned htRebuilds;     // beacon rebuilds in a row for a phone on 802.11n; under connectMu
+    unsigned lostWireless;  // wireless sessions ended without ByeBye, and connections refused for 802.11n (#203)
+    unsigned htRebuilds;    // beacon rebuilds in a row for a phone on 802.11n; under connectMu
 
 private:
     // A phone connection, from the TCP listener or the USB loop: the video is made ready and the session starts.
