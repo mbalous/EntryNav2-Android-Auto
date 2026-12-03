@@ -2,7 +2,7 @@
 
 > [!IMPORTANT]
 > This is a translation of the authoritative [French changelog](CHANGELOG.md), based on
-> [`v0.13.0-rc.16`](https://github.com/Jiraiya43/EntryNav2-Android-Auto/blob/v0.13.0-rc.16/CHANGELOG.md).
+> [`v0.13.0-rc.17`](https://github.com/Jiraiya43/EntryNav2-Android-Auto/blob/v0.13.0-rc.17/CHANGELOG.md).
 > It may become outdated; consult the French changelog for the source of truth.
 
 All notable changes to this project. Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
@@ -12,6 +12,15 @@ Each version states whether it was **tried in a car** or only **tested on a PC**
 QEMU with the car's libraries).
 
 ## [Unreleased]
+
+## [0.13.0-rc.17] - 2026-12-03 · PC
+
+Release candidate: a *Use the phone's GPS* box in the Android Auto menu, for a car whose position drifts
+at a stop. Installs from a USB stick since 0.13.0-rc.10. Tested on PC and under QEMU.
+
+### Added
+
+- Android Auto menu: a *Use the phone's GPS* box, next to *Keep logs*. Ticked, the service no longer offers the car's position to the phone, which keeps its own GPS; the `gps-telephone` file already did this, but it had to be created over SSH. On an M2 F87 the car's position drifted at every stop in Android Auto, and the phone's GPS removed the drift ([#265](https://github.com/Jiraiya43/EntryNav2-Android-Auto/issues/265)). The service reads the choice when it starts: changed while Android Auto runs, it stops Android Auto and starts it again, as the USB cable box does. Tested on PC.
 
 ## [0.13.0-rc.16] - 2026-12-02 · PC
 
