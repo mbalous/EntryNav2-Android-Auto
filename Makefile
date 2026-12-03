@@ -90,7 +90,8 @@ aa-supervisor: $(SUPERVISOR_OBJ)
 # iDrive PluginApp (installed in /opt/hmi/data/ro/Plugins/EntryAad, loaded by HmiMain3D at boot). Its objects are
 # position independent and hidden: HmiMain3D only looks up pluginAppInfo, the one symbol the library exports.
 HMI_SRC = hmiapp/entry_aa_app.cpp hmiapp/bmw_framework.cpp hmiapp/app_log.cpp hmiapp/app_guards.cpp \
-          hmiapp/service_link.cpp hmiapp/car_signals.cpp hmiapp/hold_machine.cpp hmiapp/idrive_coding.cpp
+          hmiapp/service_link.cpp hmiapp/car_signals.cpp hmiapp/hold_machine.cpp hmiapp/idrive_coding.cpp \
+          hmiapp/idrive_touch.cpp
 HMI_OBJ = $(HMI_SRC:.cpp=.o)
 LIVE_DATA_OBJ = hmiapp/live_data_app.o hmiapp/bmw_framework.o
 HMI_LIBDIRS = -L$(SYSROOT)/opt/hmi/lib -Wl,-rpath-link,$(SYSROOT)/opt/hmi/lib
@@ -216,6 +217,8 @@ test-host: test-parsers test-spp-host test-kombi-host test-gps-host test-capture
 	./tests/test-hold-machine
 	$(HOST_CXX) $(HOST_FLAGS) tests/test_child_reaper.cpp -o tests/test-child-reaper
 	./tests/test-child-reaper
+	$(HOST_CXX) $(HOST_FLAGS) tests/test_idrive_touch.cpp hmiapp/idrive_touch.cpp -o tests/test-idrive-touch
+	./tests/test-idrive-touch
 	$(HOST_CXX) $(HOST_FLAGS) tests/test_vtable_check.cpp -o tests/test-vtable-check
 	./tests/test-vtable-check
 	$(HOST_CXX) $(HOST_FLAGS) tests/test_posted_task.cpp -o tests/test-posted-task
@@ -225,6 +228,8 @@ test-host: test-parsers test-spp-host test-kombi-host test-gps-host test-capture
 	./tests/test-pending-restart
 	$(HOST_CXX) $(HOST_FLAGS) tests/test_guard_file.cpp -o tests/test-guard-file
 	./tests/test-guard-file
+	$(HOST_CXX) $(HOST_FLAGS) tests/test_phone_audio_recall.cpp -o tests/test-phone-audio-recall
+	./tests/test-phone-audio-recall
 	$(HOST_CXX) $(HOST_FLAGS) tests/test_log_profile.cpp -o tests/test-log-profile
 	./tests/test-log-profile
 	$(HOST_CXX) $(HOST_FLAGS) tests/test_kept_log.cpp -o tests/test-kept-log
@@ -302,12 +307,16 @@ test-unit-sanitizers:
 	./tests/test-hold-machine
 	$(HOST_CXX) $(HOST_FLAGS) tests/test_child_reaper.cpp -o tests/test-child-reaper
 	./tests/test-child-reaper
+	$(HOST_CXX) $(HOST_FLAGS) tests/test_idrive_touch.cpp hmiapp/idrive_touch.cpp -o tests/test-idrive-touch
+	./tests/test-idrive-touch
 	$(HOST_CXX) $(HOST_FLAGS) tests/test_vtable_check.cpp -o tests/test-vtable-check
 	./tests/test-vtable-check
 	$(HOST_CXX) $(HOST_FLAGS) tests/test_pending_restart.cpp -o tests/test-pending-restart
 	./tests/test-pending-restart
 	$(HOST_CXX) $(HOST_FLAGS) tests/test_guard_file.cpp -o tests/test-guard-file
 	./tests/test-guard-file
+	$(HOST_CXX) $(HOST_FLAGS) tests/test_phone_audio_recall.cpp -o tests/test-phone-audio-recall
+	./tests/test-phone-audio-recall
 	$(HOST_CXX) $(HOST_FLAGS) tests/test_log_profile.cpp -o tests/test-log-profile
 	./tests/test-log-profile
 	$(HOST_CXX) $(HOST_FLAGS) tests/test_kept_log.cpp -o tests/test-kept-log

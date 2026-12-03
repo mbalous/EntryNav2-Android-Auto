@@ -76,9 +76,10 @@ Le protocole Android Auto côté voiture, sans rien de propre à BMW.
 | `update_install` | Mise à jour par clé USB (`aa-supervisor --update-check`, `--update-install`) : vérification sans rien écrire, fichiers `.new` relus puis renommés un à un, journal qui termine une mise à jour coupée, rapport ; sur une fausse voiture dans les tests |
 | `update_car.cpp` | La même sur la voiture : `/proc/mounts`, remontage du système comme à l'installation, chargeur de l'unité, redémarrage, verrous ; `aa-supervisor --reboot`. Seul fichier qui lance `/sbin/reboot`, jamais dans un test |
 | `evo_reboot` | Redémarrage de l'unité : demandé proprement au processeur de l'unité (Cortex-M4) par vMOST, comme un outil de diagnostic BMW, sinon le redémarrage d'avant (`/sbin/reboot`) ; décisions sur une fausse voiture dans les tests |
-| `ap_uapsd.hpp` | Point d'accès de la voiture sans U-APSD pour le téléphone qui le rejoint (réglage en mémoire de hostapd, balise reconstruite une fois par démarrage du point d'accès, appareils déjà connectés compris) |
+| `ap_uapsd.hpp` | Point d'accès de la voiture sans U-APSD ni 802.11n pour le téléphone qui le rejoint (réglage en mémoire de hostapd, balise reconstruite une fois par démarrage du point d'accès, appareils déjà connectés compris, et de nouveau si un appareil est en 802.11n quand le téléphone se connecte) |
 | `wifi_link` | Qualité de la liaison Wi-Fi avec le téléphone, lue dans le noyau pour les journaux : entrée du téléphone (nl80211), redémarrages de la puce WL18xx comptés par son pilote (debugfs, lus sur un fil à part, jamais `fw_stats`), TCP, et l'état du lien Bluetooth des BMW Apps (testé sur PC) |
 | `alps_spp`, `evo_spp_snapshot` | Pile Bluetooth de la voiture : commandes, et lecture de son état en mémoire |
+| `phone_audio_recall.hpp` | Appels et son du téléphone en Bluetooth redemandés à la pile pendant une séance sans fil quand ils sont tombés d'eux-mêmes (15 s après, toutes les 30 s, toutes les 2 minutes après 5 minutes), ou au retour du téléphone dont le Bluetooth a été coupé ; rien hors séance, ni pour un seul des deux fermé par le téléphone ou une coupure voulue par la voiture (testé sur PC) |
 | `evo_elf.hpp` | Symboles exportés par une bibliothèque de la voiture, lus dans son fichier |
 | `evo_control`, `control_address.hpp` | Commandes de l'appli vers le service, par un socket Unix au nom abstrait (ni fichier ni port réseau) |
 | `kombi_nav` | Service de guidage vers le compteur et la tête haute : fils, réglage `kombi-off`, annulation d'urgence |
@@ -103,10 +104,11 @@ Le protocole Android Auto côté voiture, sans rien de propre à BMW.
 | `service_link` | Lancement du superviseur, commandes au service, arrêt, copie des journaux et mise à jour par clé USB |
 | `update_flow.hpp` | Ligne *Mettre à jour par clé USB* : vérification au premier appui, installation au second, arrêt d'Android Auto avant (et relance, une fois arrêté, si rien n'a été installé), textes affichés (classe pure, testée sur PC) |
 | `car_signals` | Marche arrière, appels, jour et nuit, mode de conduite, lus dans l'iDrive |
-| `idrive_coding` | Codage de la voiture lu dans l'iDrive au démarrage de l'appli et écrit pour le service : touches du contrôleur, marque (BMW ou MINI) ; réglage de la fenêtre du mode de conduite, lu pour l'appli |
+| `idrive_coding` | Codage de la voiture lu dans l'iDrive au démarrage de l'appli et écrit pour le service : touches du contrôleur, marque (BMW ou MINI) ; réglage de la fenêtre du mode de conduite, lu pour l'appli ; interrupteur de l'écran tactile de l'iDrive (`CHmiInputManager`) et codage de sa limitation en roulant |
+| `idrive_touch` | Écran tactile coupé pour l'iDrive tant que la page d'Android Auto est à l'écran, sur les unités qui gardent le port du toucher pour elles (logiciel 202402191339) : l'iDrive caché ne réagit plus aux touchers ; jamais avec la limitation en roulant codée ; rallumé quand la page part ou que l'appli se ferme (testé sur PC, `tests/test_idrive_touch.cpp`) |
 | `posted_task.hpp` | Tâches différées de l'appli marquées pendant qu'elles tournent : les lectures de l'iDrive (cache par fil de HmiMain3D) y sont refusées, elles arrêteraient son fil (testé sur PC, `tests/test_idrive_lookups.py` garde ces lectures dans `idrive_coding`) |
 | `app_guards` | Interrupteur, garde-fou contre les plantages, démarrage automatique, cases du menu |
-| `guard_file.hpp` | Fichiers des deux garde-fous : seuls les démarrages des 15 dernières minutes comptent, fichier remplacé d'un coup (testé sur PC) |
+| `guard_file.hpp` | Fichiers des deux garde-fous : seuls comptent les évènements des 15 dernières minutes que la marche n'a pas suivis (ou du même démarrage de l'unité), fichier remplacé d'un coup (testé sur PC) |
 | `app_log`, `log_profile.hpp` | Journal de l'appli, profil maintenance |
 | `popup_peek.hpp`, `cds_parse.hpp` | Fenêtres de l'iDrive par-dessus Android Auto, lecture des données de l'iDrive |
 | `mono_clock.hpp` | Temps écoulé depuis le démarrage de l'unité, pour les délais |
@@ -136,7 +138,8 @@ Le protocole Android Auto côté voiture, sans rien de propre à BMW.
 | `tests/test_evo_mic.cpp` | Micro de la voiture sur une fausse libasound (`tests/fake_libasound.c`) : son transmis, arrêt immédiat avec un micro muet ou en panne, réouverture espacée |
 | `tests/test_wifi_link.cpp` | Qualité du Wi-Fi : messages du noyau, redémarrages de la puce et leur fil de lecture, ligne de journal, connexion rendue en fin de session |
 | `tests/test_pending_restart.cpp` | Redémarrage d'Android Auto quand la case du câble USB change en marche |
-| `tests/test_guard_file.cpp` | Garde-fous : démarrages d'autres jours ignorés, boucle de plantages, date qui recule, ligne coupée, fichier remplacé d'un coup |
+| `tests/test_guard_file.cpp` | Garde-fous : démarrages d'autres jours ignorés, boucle de plantages, réveils de nuit d'une voiture garée, iDrive relancé dans un même démarrage, anciennes lignes, date qui recule, ligne coupée, fichier remplacé d'un coup |
+| `tests/test_phone_audio_recall.cpp` | Appels et son du téléphone redemandés, sur les chronologies de vrais journaux : téléphone dans la voiture, conducteur sorti 3 minutes, voiture qui les rebranche seule, Bluetooth du téléphone coupé puis rallumé, coupure choisie, hors séance, téléphone revenu à portée, horloge qui reboucle |
 | `tests/test_hold_machine.cpp` | Page vide de l'iDrive : ouverture, démarrage automatique, fenêtres, modes, appels, touches |
 | `tests/test_media_recall.cpp` | Double appui sur MEDIA : geste lu par le vrai décodeur, conditions, demande à usage unique |
 | `tests/test_aa_frame.cpp`, `tests/test_aa_messages.cpp`, `tests/test_tcp_server.cpp` | Trames hostiles, messages construits, écoute TCP |

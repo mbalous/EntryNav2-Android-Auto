@@ -2,7 +2,7 @@
 
 > [!IMPORTANT]
 > This is a translation of the authoritative [French changelog](CHANGELOG.md), based on
-> [`v0.13.0-rc.12`](https://github.com/Jiraiya43/EntryNav2-Android-Auto/blob/v0.13.0-rc.12/CHANGELOG.md).
+> [`v0.13.0-rc.16`](https://github.com/Jiraiya43/EntryNav2-Android-Auto/blob/v0.13.0-rc.16/CHANGELOG.md).
 > It may become outdated; consult the French changelog for the source of truth.
 
 All notable changes to this project. Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
@@ -13,15 +13,72 @@ QEMU with the car's libraries).
 
 ## [Unreleased]
 
-## [0.13.0-rc.12] - 2026-11-27 · PC
+## [0.13.0-rc.16] - 2026-12-02 · PC
 
-Release candidate for wireless: U-APSD power saving also taken away from a phone that joined the car's Wi-Fi
-by itself, the thread that reads the phone no longer waiting for the spacing of the pictures, and a
-`[WifiLink]` line without a misleading figure, which says when the Wi-Fi chip restarts. Installs from a USB
-stick since 0.13.0-rc.10. Tested on PC and under QEMU, **not tried in a car yet**.
+Release candidate: on software 202402191339, the iDrive hidden under Android Auto no longer reacts to
+touches; its touchscreen is switched off for it while Android Auto is on screen, then given back. Installs
+from a USB stick since 0.13.0-rc.10. Tested on PC and under QEMU; not yet tried on a 2024 unit.
 
 ### Fixed
 
+- Touchscreen, software 202402191339: the iDrive hidden under Android Auto also reacted to every touch. A tap on Android Auto could press what lay under it in iDrive and bring iDrive's screen back ([#266](https://github.com/Jiraiya43/EntryNav2-Android-Auto/issues/266), [#203](https://github.com/Jiraiya43/EntryNav2-Android-Auto/issues/203)). These units keep the touchscreen's port (UDP 30567) to themselves, so the service can only copy it. The iDrive app now switches the touchscreen off for iDrive while Android Auto's page is on screen, with the switch iDrive itself uses for its speed lock (`CHmiInputManager::enableTouchDevice`): iDrive then drops the screen's touches, and the service's copy is not concerned. The screen is switched back on as soon as the page goes (MENU, reverse gear, stop) or the app ends. Nothing changes on units that share the port (the reference G20), nor on a car coded with the screen's speed lock (variant 0x5389), where only that lock may turn the switch. A line in app.log says what the app found (`iDrive touchscreen switch`, `iDrive touchscreen port`). Tested on PC; not yet tried on a 2024 unit.
+
+## [0.13.0-rc.15] - 2026-12-02 · PC
+
+Release candidate: swipes and pinches on F45 with software 202402191339, which reached the phone as taps,
+from the raw frames logged with 0.13.0-rc.14. Installs from a USB stick since 0.13.0-rc.10. Tested on PC
+and under QEMU, with the car's frames.
+
+### Fixed
+
+- Touchscreen: on some F45 (software 202402191339), swipes reached the phone as taps, and pinching barely worked ([#266](https://github.com/Jiraiya43/EntryNav2-Android-Auto/issues/266)). Their screen sends, between its touch frames, messages that carry none: iDrive ignores them (HmiMain3D's `CTouchDataClient::decodeTouchScreenPduData` reads nothing when byte 2 of record 1's data, or byte 0 of record 2's, is not zero), while we read them as "no finger left" and lifted the finger 1 to 5 ms after the press; the rest of the gesture was lost. They are now ignored as iDrive does, and no longer hold off the lift of a finger whose last frame was lost. The touch summary at the end of the service log counts them (`without_touch_data=`). Found thanks to the raw frames 0.13.0-rc.14 keeps; no such frame in the logs of the G20, a MINI F56 or an F52. Tested on PC with the car's frames.
+
+## [0.13.0-rc.14] - 2026-12-02 · PC
+
+Release candidate: Start is no longer refused when the phone keeps Android Auto's Bluetooth slot after a
+stop, the phone's calls and audio come back after its Bluetooth was turned off and on, the iDrive menu has
+its accents, and the service log keeps the touchscreen frames that carry a finger, to understand swipes that
+reach the phone as taps. Installs from a USB stick since 0.13.0-rc.10. Tested on PC and under QEMU.
+
+Thanks to [Bastjen](https://github.com/Bastjen) for supporting the project.
+
+### Changed
+
+- Service log: the 12 raw touchscreen frames written each session are now the first ones that press, move or lift a finger, instead of the very first received. On an F45 those were all empty, and the log could not show why a swipe reached the phone as a tap ([#266](https://github.com/Jiraiya43/EntryNav2-Android-Auto/issues/266)). Same number of lines. Tested on PC.
+- The iDrive's Android Auto menu with its accents: "Démarrer Android Auto", "Mettre à jour par clé USB", "Échec : rien n'a été modifié", in French, German, Italian and Polish, and the language names ("Français", "Español", "Português"). The texts stayed ASCII out of caution since 0.10.0; they are now UTF-8, as BMW's own apps store theirs in the same format ("Démarrage du navigateur Internet échoué"). Only the accented Latin letters of the iDrive's languages are let through (Latin-1 and Latin Extended-A): a character its fonts might lack stops the build. Tested on PC.
+
+### Fixed
+
+- Wireless: Start was refused every 5 seconds, until it gave up after 2 minutes, when a device stayed connected to Bluetooth slot 5 after a stop. On an F45 the phone connected to it within 4 seconds of Stop, and every start was refused ([#203](https://github.com/Jiraiya43/EntryNav2-Android-Auto/issues/203)). BMW does not use slot 5: when a device is connected to it on the generic UUID, the start now asks the Bluetooth stack to drop that link, as the stop does for ours, then takes the slot as soon as it is free. A link on another UUID, or a slot still carrying Android Auto, waits as before. The compatibility check reports it (`@warn|alps|SPP 5 held by a device on its generic pair`). Tested on PC.
+- Wireless: Bluetooth turned off then on again on the phone during Android Auto, the calls and audio did not always come back (G20: the audio back by itself 79 s later, the calls never; the car's tries failed). When the phone closes calls and audio together (its Bluetooth off), nothing is asked while it is away; as soon as it is back on Bluetooth (the audio, or its Android Auto link), what is still missing is asked of the Bluetooth stack 15 s later, then as after a drop. When one of them is closed by the phone and the other drops on its own within 2 s, the phone's link went: both are asked for again as after a drop. It matters most for the audio: until it is back, the car refuses the phone's Android Auto link and iDrive shows the phone as not connected (114 s on the G20). Only one of them closed by the phone (a phone setting for the car) is left as it is. Tested on PC.
+
+## [0.13.0-rc.13] - 2026-12-01 · PC
+
+Release candidate: the car's access point no longer offers 802.11n, against the wireless stutter, and the
+restart after an update from a USB stick writes everything to the flash before the unit's reset, which takes
+about a second. Installs from a USB stick since 0.13.0-rc.10; the fast restart comes from the installed
+version, so since 0.13.0-rc.11. Tested on PC and under QEMU; 802.11n off tried on an X1 F48 and on the
+reference G20, the reset by `aa-supervisor --reboot` and after an update on the G20.
+
+### Fixed
+
+- Wireless: the car's access point no longer offers 802.11n (`ieee80211n=0`, set in hostapd's memory with U-APSD, before the same beacon rebuild). On an X1 F48, a decrypted capture taken during stalls showed phone frames acknowledged by the car and then lost inside it (26 % of the data segments), against 0.09 % without 802.11n ([#203](https://github.com/Jiraiya43/EntryNav2-Android-Auto/issues/203)). The setting holds for everything on the car's Wi-Fi and caps it at 54 Mbit/s. Tried in a car (X1 F48) in a personal build that contains this change: clear improvement in the first tests, no extended testing.
+- Wireless: `ieee80211n=0` was not enough. The car's `hostapd` still grants 802.11n to a phone that asks for it, most likely one with the old beacon (associated about a second after the `RELOAD`): 2 starts of 7 on an X1 F48. The beacon is now also rebuilt when the wireless loop starts, and at the phone's connection, if a device is on 802.11n, it is rebuilt again and the connection refused so that the phone comes back (twice in a row at most). Any device on 802.11n counts, not only the phone: a laptop on 802.11n on the car's Wi-Fi causes two rebuilds, then the session starts anyway. Tried in a car (X1 F48) in a personal build that contains this change: 3 starts of 3 without 802.11n; the refusal of a connection never triggered in the car ([#203](https://github.com/Jiraiya43/EntryNav2-Android-Auto/issues/203)).
+- Restart after an update from a USB stick: the request to the unit's processor resets the unit about a second later, without stopping the services (seen on a G20 with `aa-supervisor --reboot`), not a clean shutdown as assumed. Everything is now written to the flash just before the request, and the restart's lines are added to the update's report (`update-report.txt`), written to the flash one by one: until now they went only to the service log, maintenance profile, and were lost in the reset. An update made from 0.13.0-rc.10 still restarts the old way (about 2 minutes 30): the installed version restarts the unit. Tested on PC.
+
+## [0.13.0-rc.12] - 2026-11-30 · PC
+
+Release candidate: Android Auto no longer gone from the menu after a night with the car parked, the phone's
+calls and audio asked for again when its Bluetooth drops during wireless Android Auto, U-APSD power saving also
+taken away from a phone that joined the car's Wi-Fi by itself, the thread that reads the phone no longer waiting
+for the spacing of the pictures, and a `[WifiLink]` line without a misleading figure, which says when the Wi-Fi
+chip restarts. Installs from a USB stick since 0.13.0-rc.10. Tested on PC and under QEMU, **not tried in a car
+yet**.
+
+### Fixed
+
+- iDrive app: Android Auto disappeared from the menu after a night with the car parked, and SSH was needed to get it back ([#261](https://github.com/Jiraiya43/EntryNav2-Android-Auto/issues/261), X2 F39; [#137](https://github.com/Jiraiya43/EntryNav2-Android-Auto/issues/137), MINI F54). The car wakes the unit several times a night, about a minute each time: each wake-up loaded the app and ended before the 2 minutes that reset the crash guard, and the unit's date, standing still early in each start, put them all within the same 15 minutes. At the third, the guard took it for iDrive crashing in a loop and turned the app off. A load followed by 30 seconds of running no longer counts; an iDrive going down right after loading the app, or restarting three times within one start of the unit, still turns it off. Same rule for the automatic start (15 seconds). Tested on PC.
+- Wireless: when the phone's Bluetooth dropped on its own during Android Auto (the driver out of the car for a moment, or a radio fault), Android Auto stayed on the screen over the Wi-Fi but with no sound at all, neither music nor calls: the car did not always connect the phone again. Seen for 145 s on a MINI F56 ([#88](https://github.com/Jiraiya43/EntryNav2-Android-Auto/issues/88)) and 129 s on an X1 F48 ([#203](https://github.com/Jiraiya43/EntryNav2-Android-Auto/issues/203)), the phone in the car, until a stop of the car made the BMW Bluetooth service try again; and for good when the phone comes back after the 70 s during which the Bluetooth stack tries by itself. During a wireless session, the service now asks the Bluetooth stack to connect again the phone's calls and audio that dropped on their own (the request the BMW Bluetooth service and CarPlay also make): 15 s after the drop if the car or the phone have not done it, then every 30 s, every 2 minutes after 5 minutes, and 3 s after the phone shows up on Bluetooth again. A drop that was chosen (Bluetooth turned off on the phone, another phone picked in the iDrive) is left as it is, and nothing changes outside a wireless session. `[PhoneAudio]` lines in the service log. Tested on PC.
 - Wireless: a phone already on the car's Wi-Fi when Android Auto started (a known network it joined by itself, a phone back after a lost session) kept U-APSD power saving for the whole session: the access point only rebuilt its beacon without U-APSD when nobody was connected. On an F52, that was the case of four sessions out of four ([#203](https://github.com/Jiraiya43/EntryNav2-Android-Auto/issues/203)). The beacon is now rebuilt once per start of the access point, even with a device connected: it is disconnected once and joins the Wi-Fi again at once without U-APSD, just before the phone gets its start request. Another device on that Wi-Fi (a laptop, an iPhone on CarPlay) is disconnected once too. Removing U-APSD made the stutter go on an X1 F48 ([#138](https://github.com/Jiraiya43/EntryNav2-Android-Auto/issues/138)); it is not the only cause of wireless lag. Tested on PC.
 - Logs: the `[WifiLink]` line wrote `0 retried` on every car, which suggested the Wi-Fi chip never had to send a frame again. Its driver does not give that number (one try per frame, "no data about retries" in its source): it is no longer written. Instead the line says when the driver restarted the chip's firmware (`chip firmware restarted`), read from the driver's state without asking the chip anything, on a thread of its own: the main loop never waits for the driver longer than 200 ms. The chip's own statistics (frames sent again, the phone's power saving) are not read: the driver asks the chip for them, and on an X1 F48 two reads 5 s apart were followed by two restarts of its firmware ([#256](https://github.com/Jiraiya43/EntryNav2-Android-Auto/pull/256), [#203](https://github.com/Jiraiya43/EntryNav2-Android-Auto/issues/203)). Tested on PC.
 - Wireless: pictures that arrive in pairs are still spread before going to the decoder, but the thread that reads the
