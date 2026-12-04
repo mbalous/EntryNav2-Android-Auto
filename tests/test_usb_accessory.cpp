@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Android phones on a fake USB bus: which devices are asked, the accessory's endpoints, the switch requests, the
 // setting file.
+#include <atomic>
+#include <thread>
+
 #include "usb_accessory.hpp"
 #include "usb_fakes.hpp"
 
@@ -66,6 +69,78 @@ void endpoints() {
     CHECK(!evo::readAccessoryEndpoints(bus.root.c_str(), "1-2", found));
     bus.put("1-1:1.0/ep_01", "bmAttributes", "03");
     CHECK(!evo::readAccessoryEndpoints(bus.root.c_str(), "1-1", found));
+}
+
+void concurrentBusChanges() {
+    fake::Bus bus;
+    std::atomic<bool> start(false);
+    std::thread switching([&]() {
+        while (!start.load()) {
+            std::this_thread::yield();
+        }
+        for (unsigned i = 0; i < 200; ++i) {
+            bus.accessory("1-1", 1, 3);
+        }
+    });
+    std::thread unplugging([&]() {
+        while (!start.load()) {
+            std::this_thread::yield();
+        }
+        for (unsigned i = 0; i < 200; ++i) {
+            bus.remove("1-1");
+            bus.device("1-1", 1, 2, 0x04e8, 0x6860, 0, 6);
+        }
+    });
+    start = true;
+    switching.join();
+    unplugging.join();
+    bus.accessory("1-1", 1, 3);
+    evo::AccessoryEndpoints found;
+    CHECK(evo::readAccessoryEndpoints(bus.root.c_str(), "1-1", found));
+}
+
+void oldDeviceCannotResetReplacement(bool reuseAddress) {
+    fake::Bus bus;
+    fake::Phone oldPhone, replacement;
+    oldPhone.plug(bus, "1-1", true);
+    fake::Device oldDevice(oldPhone);
+    evo::UsbTransfer pending;
+    pending.endpoint = 0x81;
+    pending.status = 7;
+    pending.done = 13;
+    CHECK(oldDevice.submit(&pending));
+    replacement.address = reuseAddress ? oldPhone.address : 40;
+    replacement.plug(bus, "1-1", true);
+    uint8_t protocol[2];
+    CHECK(oldDevice.control(0xc0, 51, 0, 0, protocol, sizeof(protocol), 0) == -ENODEV);
+    CHECK(!oldDevice.claimInterface(0) && errno == ENODEV);
+    CHECK(!oldDevice.reset() && errno == ENODEV);
+    evo::UsbTransfer transfer;
+    errno = EIO;
+    CHECK(!oldDevice.submit(&transfer) && errno == ENODEV);
+    CHECK(oldDevice.reap() == nullptr && oldDevice.gone());
+    CHECK(pending.status == 7 && pending.done == 13);
+    CHECK(oldPhone.protocolAsked == 0 && oldPhone.claims == 0 && oldPhone.resets == 0);
+    CHECK(fake::Device::open(oldPhone, 1, oldPhone.address) == nullptr);
+    evo::UsbDevice* opened = fake::Device::open(replacement, 1, replacement.address);
+    CHECK(opened != nullptr);
+    delete opened;
+    evo::UsbPhone found;
+    CHECK(evo::readUsbDevice(bus.root.c_str(), "1-1", found) && found.address == replacement.address &&
+          found.accessory);
+}
+
+void cancelledReadIsReturned() {
+    fake::Phone phone;
+    fake::Device device(phone);
+    evo::UsbTransfer transfer;
+    transfer.endpoint = 0x81;
+    CHECK(device.submit(&transfer));
+    CHECK(device.reap() == nullptr);
+    device.cancel(&transfer);
+    CHECK(device.reap() == &transfer);
+    CHECK(transfer.status == -ENOENT && transfer.done == 0);
+    CHECK(device.reap() == nullptr && !device.gone());
 }
 
 void switchRequests() {
@@ -145,6 +220,10 @@ int main() {
     portNames();
     whoIsAsked();
     endpoints();
+    concurrentBusChanges();
+    oldDeviceCannotResetReplacement(false);
+    oldDeviceCannotResetReplacement(true);
+    cancelledReadIsReturned();
     switchRequests();
     settingFile();
     puts("PASS USB accessory: port names, devices asked and left alone, endpoints, switch requests, setting file");
