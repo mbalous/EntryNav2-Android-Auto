@@ -64,7 +64,7 @@ struct Link {
     bool sessionSeesEnd() {
         pollfd p = {session, POLLIN, 0};
         uint8_t byte;
-        return poll(&p, 1, 2000) == 1 && recv(session, &byte, 1, 0) <= 0;
+        return poll(&p, 1, 2000) == 1 && recv(session, &byte, 1, 0) == 0;
     }
     bool finished() {
         return fake::within(2000, [this]() { return bridge->finished(); });
@@ -137,10 +137,12 @@ void unplugBeforeSubmission() {
     errno = EIO;
     CHECK(!device.submit(&transfer));
     CHECK(errno == ENODEV);
+    CHECK(phone.count(&fake::Phone::submissions) == 0);
     phone.set(&fake::Phone::unplugged, false);
     CHECK(device.reap() == nullptr);
     Link link(true);
     checkDisconnected(link);
+    CHECK(link.phone.count(&fake::Phone::submissions) == 0);
 }
 
 void phoneUnplugged() {
@@ -148,6 +150,7 @@ void phoneUnplugged() {
     CHECK(fake::within(2000, [&]() { return link.phone.count(&fake::Phone::submissions) == 1; }));
     link.phone.set(&fake::Phone::unplugged, true);
     checkDisconnected(link);
+    CHECK(link.phone.count(&fake::Phone::submissions) == 1);
 }
 
 void phoneUnpluggedAfterData() {
@@ -167,7 +170,11 @@ void readFailureIsNotDisappearance() {
     {
         Link link;
         link.phone.failRead(-EIO);
-        CHECK(link.sessionSeesEnd() && link.finished() && link.bridge->phoneLeft() && !link.bridge->phoneGone());
+        CHECK(link.sessionSeesEnd());
+        CHECK(link.finished());
+        CHECK(link.bridge->phoneLeft());
+        CHECK(!link.bridge->phoneGone());
+        CHECK(link.phone.count(&fake::Phone::releases) == 1);
     }
     fflush(stdout);
     CHECK(dup2(saved, STDOUT_FILENO) >= 0);

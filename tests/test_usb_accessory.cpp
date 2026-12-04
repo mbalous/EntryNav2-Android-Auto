@@ -99,15 +99,17 @@ void concurrentBusChanges() {
     CHECK(evo::readAccessoryEndpoints(bus.root.c_str(), "1-1", found));
 }
 
-void oldDeviceCannotResetReplacement() {
+void oldDeviceCannotResetReplacement(bool reuseAddress) {
     fake::Bus bus;
     fake::Phone oldPhone, replacement;
     oldPhone.plug(bus, "1-1", true);
     fake::Device oldDevice(oldPhone);
     evo::UsbTransfer pending;
     pending.endpoint = 0x81;
+    pending.status = 7;
+    pending.done = 13;
     CHECK(oldDevice.submit(&pending));
-    replacement.address = 40;
+    replacement.address = reuseAddress ? oldPhone.address : 40;
     replacement.plug(bus, "1-1", true);
     uint8_t protocol[2];
     CHECK(oldDevice.control(0xc0, 51, 0, 0, protocol, sizeof(protocol), 0) == -ENODEV);
@@ -117,8 +119,28 @@ void oldDeviceCannotResetReplacement() {
     errno = EIO;
     CHECK(!oldDevice.submit(&transfer) && errno == ENODEV);
     CHECK(oldDevice.reap() == nullptr && oldDevice.gone());
+    CHECK(pending.status == 7 && pending.done == 13);
+    CHECK(oldPhone.protocolAsked == 0 && oldPhone.claims == 0 && oldPhone.resets == 0);
+    CHECK(fake::Device::open(oldPhone, 1, oldPhone.address) == nullptr);
+    evo::UsbDevice* opened = fake::Device::open(replacement, 1, replacement.address);
+    CHECK(opened != nullptr);
+    delete opened;
     evo::UsbPhone found;
-    CHECK(evo::readUsbDevice(bus.root.c_str(), "1-1", found) && found.address == 40 && found.accessory);
+    CHECK(evo::readUsbDevice(bus.root.c_str(), "1-1", found) && found.address == replacement.address &&
+          found.accessory);
+}
+
+void cancelledReadIsReturned() {
+    fake::Phone phone;
+    fake::Device device(phone);
+    evo::UsbTransfer transfer;
+    transfer.endpoint = 0x81;
+    CHECK(device.submit(&transfer));
+    CHECK(device.reap() == nullptr);
+    device.cancel(&transfer);
+    CHECK(device.reap() == &transfer);
+    CHECK(transfer.status == -ENOENT && transfer.done == 0);
+    CHECK(device.reap() == nullptr && !device.gone());
 }
 
 void switchRequests() {
@@ -199,7 +221,9 @@ int main() {
     whoIsAsked();
     endpoints();
     concurrentBusChanges();
-    oldDeviceCannotResetReplacement();
+    oldDeviceCannotResetReplacement(false);
+    oldDeviceCannotResetReplacement(true);
+    cancelledReadIsReturned();
     switchRequests();
     settingFile();
     puts("PASS USB accessory: port names, devices asked and left alone, endpoints, switch requests, setting file");

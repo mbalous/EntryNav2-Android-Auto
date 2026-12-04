@@ -19,6 +19,7 @@
 
 #include <cerrno>
 #include <deque>
+#include <map>
 #include <mutex>
 #include <set>
 #include <string>
@@ -49,10 +50,12 @@ inline uint32_t nowMs() {
 // The kernel's list of USB devices, in a temporary folder.
 struct Bus {
     std::string root;
-    // Re-enumerations may nest operations, but must not delete another writer's directories.
+    // Serializes fake writers, not production sysfs readers: partial visibility remains possible.
     std::recursive_mutex mu;
+    std::map<std::string, unsigned> generations;
+    unsigned nextGeneration;
 
-    Bus() {
+    Bus() : nextGeneration(0) {
         char path[] = "/tmp/entry-aad-usb-XXXXXX";
         CHECK(mkdtemp(path) != nullptr);
         root = path;
@@ -73,7 +76,12 @@ struct Bus {
         snprintf(text, sizeof(text), format, value);
         return text;
     }
-    bool hasDevice(const std::string& port, unsigned bus, unsigned address) {
+    unsigned generation(const std::string& port) {
+        std::lock_guard<std::recursive_mutex> lock(mu);
+        const auto found = generations.find(port);
+        return found == generations.end() ? 0 : found->second;
+    }
+    bool hasDevice(const std::string& port, unsigned bus, unsigned address, unsigned identity) {
         std::lock_guard<std::recursive_mutex> lock(mu);
         const std::string path = root + "/" + port;
         FILE* busFile = fopen((path + "/busnum").c_str(), "r");
@@ -87,11 +95,12 @@ struct Bus {
         if (addressFile) {
             fclose(addressFile);
         }
-        return found && foundBus == bus && foundAddress == address;
+        return found && foundBus == bus && foundAddress == address && generation(port) == identity;
     }
     // Unplugged: the device and its interfaces go.
     void remove(const std::string& port) {
         std::lock_guard<std::recursive_mutex> lock(mu);
+        generations.erase(port);
         std::vector<std::string> gone;
         DIR* dir = opendir(root.c_str());
         CHECK(dir != nullptr);
@@ -118,6 +127,7 @@ struct Bus {
         put(port, "bDeviceClass", number("%02x", deviceClass));
         put(port + ":1.0", "bInterfaceClass", number("%02x", interfaceClass));
         put(port + ":1.0", "bInterfaceSubClass", "01");
+        generations[port] = ++nextGeneration;
     }
     // A phone in accessory mode: interface 0 with its two bulk endpoints, as the kernel shows them.
     void accessory(const std::string& port, unsigned bus, unsigned address) {
@@ -145,11 +155,12 @@ struct Lock {
 // A phone: what the tests make it do, and what the code under test did to it. With a bus, it moves on it as a real
 // phone does: to accessory mode when told to start, back to its own identity when reset.
 struct Phone {
+    // Runtime state: lock phone before bus; initial configuration happens before worker startup.
     pthread_mutex_t mu;
     int wake[2];
     Bus* bus;
     std::string port;
-    unsigned busNumber, address, vendor, product;
+    unsigned busNumber, address, vendor, product, generation;
     bool android;    // answers the accessory protocol request
     bool held;       // another program holds interface 0 (EBUSY)
     int claimErrno;  // non-zero: claimInterface fails with this errno (overrides held)
@@ -172,6 +183,7 @@ struct Phone {
           address(2),
           vendor(0x04e8),
           product(0x6860),
+          generation(0),
           android(true),
           held(false),
           claimErrno(0),
@@ -207,6 +219,7 @@ struct Phone {
     }
     void plug(Bus& b, const std::string& p, bool asAccessory = false) {
         Lock lock(mu);
+        std::lock_guard<std::recursive_mutex> busLock(b.mu);
         bus = &b;
         port = p;
         if (asAccessory) {
@@ -214,6 +227,7 @@ struct Phone {
         } else {
             bus->device(port, busNumber, address, vendor, product, 0, 6);
         }
+        generation = bus->generation(port);
     }
     void say(const std::vector<uint8_t>& bytes) {
         Lock lock(mu);
@@ -254,6 +268,8 @@ public:
     explicit Device(Phone& phone) : phone_(phone) {
         Lock lock(phone_.mu);
         address_ = phone_.address;
+        bus_ = phone_.bus;
+        generation_ = phone_.generation;
         ++phone_.opens;
     }
     static Device* open(Phone& phone, unsigned bus, unsigned address) {
@@ -262,7 +278,7 @@ public:
             return nullptr;
         }
         std::lock_guard<std::recursive_mutex> busLock(phone.bus->mu);
-        if (!phone.bus->hasDevice(phone.port, bus, address)) {
+        if (!phone.bus->hasDevice(phone.port, bus, address, phone.generation)) {
             return nullptr;
         }
         return new Device(phone, address);
@@ -303,6 +319,7 @@ public:
         }
         if (phone_.bus) {
             phone_.bus->accessory(phone_.port, phone_.busNumber, ++phone_.address);
+            phone_.generation = phone_.bus->generation(phone_.port);
         }
         return -ENODEV;  // as when the phone leaves before it acknowledges
     }
@@ -344,12 +361,14 @@ public:
                 phone_.held = false;
                 phone_.bus->device(phone_.port, phone_.busNumber, ++phone_.address, phone_.vendor, phone_.product, 0,
                                    6);
+                phone_.generation = phone_.bus->generation(phone_.port);
             }
             errno = ENODEV;
             return false;
         }
         if (phone_.bus) {
             phone_.bus->device(phone_.port, phone_.busNumber, ++phone_.address, phone_.vendor, phone_.product, 0, 6);
+            phone_.generation = phone_.bus->generation(phone_.port);
         }
         return true;
     }
@@ -424,19 +443,25 @@ public:
     short waitEvents() const override { return POLLIN; }
 
 private:
-    Device(Phone& phone, unsigned address) : phone_(phone), address_(address) { ++phone_.opens; }
+    Device(Phone& phone, unsigned address)
+        : phone_(phone), address_(address), bus_(phone.bus), generation_(phone.generation) {
+        ++phone_.opens;
+    }
     // Lock phone before bus, keeping presence checks atomic with re-enumeration.
     std::unique_lock<std::recursive_mutex> lockBus() const {
         return phone_.bus ? std::unique_lock<std::recursive_mutex>(phone_.bus->mu)
                           : std::unique_lock<std::recursive_mutex>();
     }
     bool present() const {
-        return !phone_.unplugged && phone_.address == address_ &&
-               (!phone_.bus || phone_.bus->hasDevice(phone_.port, phone_.busNumber, address_));
+        return !phone_.unplugged && phone_.address == address_ && phone_.bus == bus_ &&
+               phone_.generation == generation_ &&
+               (!bus_ || bus_->hasDevice(phone_.port, phone_.busNumber, address_, generation_));
     }
 
     Phone& phone_;
     unsigned address_;
+    Bus* bus_;
+    unsigned generation_;
     std::vector<evo::UsbTransfer*> pending_;
     std::set<evo::UsbTransfer*> cancelled_;
 };
