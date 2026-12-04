@@ -22,8 +22,8 @@ evo::UsbDevice* openFake(unsigned bus, unsigned address) {
         return nullptr;
     }
     for (size_t i = 0; i < g_phones.size(); ++i) {
-        if (g_phones[i]->busNumber == bus && g_phones[i]->address == address) {
-            return new fake::Device(*g_phones[i]);
+        if (fake::Device* device = fake::Device::open(*g_phones[i], bus, address)) {
+            return device;
         }
     }
     ++g_refused;
@@ -266,7 +266,7 @@ void longSessionRenewsKnownPhone() {
     bus.remove("1-1");
     usleep(32000000);
     phone.failProbes(2, -EPIPE);
-    phone.address = 40;
+    phone.setAddress(40);
     phone.plug(bus, "1-1");
     CHECK(fake::within(3000, [&]() { return phone.count(&fake::Phone::protocolAsked) == 4; }));
     usleep(500000);
@@ -342,7 +342,7 @@ void staleAddressIsNotRetried() {
     CHECK(fake::within(2000, [&]() { return phone.count(&fake::Phone::resets) == 1; }));
     usleep(1000000);
     CHECK(phone.count(&fake::Phone::resets) == 1 && phone.count(&fake::Phone::opens) == 1);
-    phone.address = 40;
+    phone.setAddress(40);
     phone.plug(bus, "1-1");
     CHECK(run.handed(1));
     run.end();
@@ -357,7 +357,7 @@ void missingUsbfsNode() {
     Run run(bus);
     usleep(700000);
     CHECK(phone.count(&fake::Phone::opens) == 0 && run.host.handed == 0);
-    phone.address = 40;
+    phone.setAddress(40);
     phone.plug(bus, "1-1", true);
     CHECK(run.handed(1));
     CHECK(phone.count(&fake::Phone::resets) == 1);
@@ -379,7 +379,7 @@ void neverSwitches() {
     // Plugged in again, at another address: asked again, and this time it switches.
     phone.set(&fake::Phone::staysPut, false);
     bus.remove("1-1");
-    phone.address = 30;
+    phone.setAddress(30);
     phone.plug(bus, "1-1");
     CHECK(run.handed(1) && phone.count(&fake::Phone::started) == 6);
     run.end();
@@ -430,17 +430,17 @@ void resetLimitIsPerPort() {
 // A session is running (wired or not): the bus is not touched.
 void busyService() {
     fake::Bus bus;
-    fake::Phone phone;
-    g_phones.assign(1, &phone);
+    fake::Phone phone, second;
+    second.address = 40;
+    g_phones.clear();
+    g_phones.push_back(&phone);
+    g_phones.push_back(&second);
     phone.plug(bus, "1-1");
     Run* run = new Run(bus);
     CHECK(run->handed(1));
-    fake::Phone second;
-    second.address = 40;
-    g_phones.push_back(&second);
     second.plug(bus, "1-2");
     usleep(400000);
-    CHECK(second.opens == 0);
+    CHECK(second.count(&fake::Phone::opens) == 0);
     run->end();
     delete run;
 }

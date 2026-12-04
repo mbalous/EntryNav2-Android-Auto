@@ -157,7 +157,7 @@ struct Phone {
     bool unplugged;  // the device left: transfers never come back
     bool stuckOut;   // takes no data
     bool staysPut;   // takes the request to start as an accessory, and never becomes one
-    unsigned opens, protocolAsked, started, resets, claims, releases;
+    unsigned opens, protocolAsked, started, resets, claims, releases, submissions;
     unsigned probeFailures, protocolVersion;
     unsigned resetGoneAt;
     bool resetGoneReenumerates;
@@ -185,6 +185,7 @@ struct Phone {
           resets(0),
           claims(0),
           releases(0),
+          submissions(0),
           probeFailures(0),
           protocolVersion(2),
           resetGoneAt(0),
@@ -205,6 +206,7 @@ struct Phone {
         }
     }
     void plug(Bus& b, const std::string& p, bool asAccessory = false) {
+        Lock lock(mu);
         bus = &b;
         port = p;
         if (asAccessory) {
@@ -222,6 +224,10 @@ struct Phone {
         Lock lock(mu);
         this->*flag = value;
         notify();
+    }
+    void setAddress(unsigned value) {
+        Lock lock(mu);
+        address = value;
     }
     void failProbes(unsigned count, int result) {
         Lock lock(mu);
@@ -249,6 +255,17 @@ public:
         Lock lock(phone_.mu);
         address_ = phone_.address;
         ++phone_.opens;
+    }
+    static Device* open(Phone& phone, unsigned bus, unsigned address) {
+        Lock lock(phone.mu);
+        if (phone.unplugged || !phone.bus || phone.busNumber != bus || phone.address != address) {
+            return nullptr;
+        }
+        std::lock_guard<std::recursive_mutex> busLock(phone.bus->mu);
+        if (!phone.bus->hasDevice(phone.port, bus, address)) {
+            return nullptr;
+        }
+        return new Device(phone, address);
     }
     int control(uint8_t type, uint8_t request, uint16_t, uint16_t index, uint8_t* data, uint16_t size,
                 unsigned) override {
@@ -338,19 +355,23 @@ public:
     }
     bool submit(evo::UsbTransfer* transfer) override {
         Lock lock(phone_.mu);
-        if (phone_.unplugged) {
+        std::unique_lock<std::recursive_mutex> busLock = lockBus();
+        if (!present()) {
+            errno = ENODEV;
             return false;
         }
         pending_.push_back(transfer);
+        ++phone_.submissions;
         phone_.notify();
         return true;
     }
     evo::UsbTransfer* reap() override {
         Lock lock(phone_.mu);
+        std::unique_lock<std::recursive_mutex> busLock = lockBus();
         char bytes[64];
         while (read(phone_.wake[0], bytes, sizeof(bytes)) > 0) {
         }
-        if (phone_.unplugged) {
+        if (!present()) {
             return nullptr;
         }
         for (size_t i = 0; i < pending_.size(); ++i) {
@@ -396,19 +417,21 @@ public:
     }
     bool gone() const override {
         Lock lock(phone_.mu);
-        return phone_.unplugged;
+        std::unique_lock<std::recursive_mutex> busLock = lockBus();
+        return !present();
     }
     int waitFd() const override { return phone_.wake[0]; }
     short waitEvents() const override { return POLLIN; }
 
 private:
-    // Keep the presence check and operation atomic with fake unplug and re-enumeration.
-    std::unique_lock<std::recursive_mutex> lockBus() {
+    Device(Phone& phone, unsigned address) : phone_(phone), address_(address) { ++phone_.opens; }
+    // Lock phone before bus, keeping presence checks atomic with re-enumeration.
+    std::unique_lock<std::recursive_mutex> lockBus() const {
         return phone_.bus ? std::unique_lock<std::recursive_mutex>(phone_.bus->mu)
                           : std::unique_lock<std::recursive_mutex>();
     }
     bool present() const {
-        return phone_.address == address_ &&
+        return !phone_.unplugged && phone_.address == address_ &&
                (!phone_.bus || phone_.bus->hasDevice(phone_.port, phone_.busNumber, address_));
     }
 

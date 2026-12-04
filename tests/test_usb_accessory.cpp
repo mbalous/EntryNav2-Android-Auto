@@ -104,12 +104,19 @@ void oldDeviceCannotResetReplacement() {
     fake::Phone oldPhone, replacement;
     oldPhone.plug(bus, "1-1", true);
     fake::Device oldDevice(oldPhone);
+    evo::UsbTransfer pending;
+    pending.endpoint = 0x81;
+    CHECK(oldDevice.submit(&pending));
     replacement.address = 40;
     replacement.plug(bus, "1-1", true);
     uint8_t protocol[2];
     CHECK(oldDevice.control(0xc0, 51, 0, 0, protocol, sizeof(protocol), 0) == -ENODEV);
     CHECK(!oldDevice.claimInterface(0) && errno == ENODEV);
     CHECK(!oldDevice.reset() && errno == ENODEV);
+    evo::UsbTransfer transfer;
+    errno = EIO;
+    CHECK(!oldDevice.submit(&transfer) && errno == ENODEV);
+    CHECK(oldDevice.reap() == nullptr && oldDevice.gone());
     evo::UsbPhone found;
     CHECK(evo::readUsbDevice(bus.root.c_str(), "1-1", found) && found.address == 40 && found.accessory);
 }
