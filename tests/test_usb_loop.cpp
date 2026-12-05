@@ -33,6 +33,7 @@ struct Host : evo::UsbHost {
     std::atomic<bool> stop{false}, busy{false};
     std::atomic<int> fd{-1};
     std::atomic<unsigned> handed{0}, turns{0};
+    std::atomic<unsigned> openingMinor{0};
     std::atomic<uint32_t> clockOffset{0};
     std::atomic<End> result{End::Unreported};
     bool stopRequested() override { return stop; }
@@ -41,8 +42,9 @@ struct Host : evo::UsbHost {
         ++turns;
         return busy;
     }
-    void usbPhoneReady(int socket, unsigned) override {
+    void usbPhoneReady(int socket, unsigned minor) override {
         fd = socket;
+        openingMinor = minor;
         busy = true;
         ++handed;
     }
@@ -139,7 +141,7 @@ void ownershipFailure(int error) {
     phone.plug(bus, "1-1", true);
     Run run(bus);
     run.waitTurns(10);
-    CHECK(phone.count(&fake::Phone::claims) == 1 && phone.count(&fake::Phone::started) == 0);
+    CHECK(phone.count(&fake::Phone::claims) == (error == EBUSY ? 4 : 1) && phone.count(&fake::Phone::started) == 0);
     CHECK(phone.count(&fake::Phone::resets) == 0 && run.host.handed == 0);
 }
 
@@ -255,6 +257,42 @@ void recoveryExhausted(Host::End cause) {
     CHECK(phone.count(&fake::Phone::resets) == 0 && run.host.handed == 2);
 }
 
+void stopDuringRecovery() {
+    fake::Bus bus;
+    fake::Phone phone;
+    phone.staysPut = true;
+    phone.accessoryProduct = 0x2d00;
+    phone.serial = "same";
+    phones = {&phone};
+    phone.plug(bus, "1-1", true);
+    {
+        Run run(bus);
+        run.waitHanded(1);
+        run.host.endSession(Host::End::Stale);
+        run.waitHanded(2);
+        run.host.endSession(Host::End::Stale);
+        CHECK(fake::within(2000, [&]() { return phone.count(&fake::Phone::started) == 1; }));
+    }
+    CHECK(phone.count(&fake::Phone::started) == 1 && phone.count(&fake::Phone::resets) == 0);
+}
+
+void lowerProfileReopensOnlySameDevice() {
+    fake::Bus bus;
+    fake::Phone first, replacement;
+    replacement.setAddress(40);
+    phones = {&first, &replacement};
+    first.plug(bus, "1-1", true);
+    Run run(bus);
+    run.waitHanded(1);
+    run.host.endSession(Host::End::Lower16);
+    run.waitHanded(2);
+    CHECK(run.host.openingMinor == 6);
+    replacement.plug(bus, "1-1", true);
+    run.host.endSession(Host::End::Lower16);
+    run.waitHanded(3);
+    CHECK(run.host.openingMinor == 0 && first.count(&fake::Phone::resets) == 0);
+}
+
 }  // namespace
 
 int main() {
@@ -272,5 +310,7 @@ int main() {
     resetOnlyOnce();
     recoveryExhausted(Host::End::Idle);
     recoveryExhausted(Host::End::Stale);
+    stopDuringRecovery();
+    lowerProfileReopensOnlySameDevice();
     puts("PASS wired discovery, handoff, unplug, ownership and recovery");
 }

@@ -237,12 +237,19 @@ bool readAccessoryEndpoints(const char* sysfs, const std::string& port, Accessor
             unsigned address = 0, attributes = 0, packet = 0;
             if (!readNumber(endpoint + "/bEndpointAddress", 16, address) ||
                 !readNumber(endpoint + "/bmAttributes", 16, attributes) ||
-                !readNumber(endpoint + "/wMaxPacketSize", 16, packet) || (attributes & 3) != kBulk || address > 0xff) {
+                !readNumber(endpoint + "/wMaxPacketSize", 16, packet) || (attributes & 3) != kBulk || address > 0xff ||
+                (address & 0x70) || !(address & 0x0f) || !(packet & 0x7ff)) {
                 continue;
             }
-            if ((address & 0x80) && !found.in) {
+            if (address & 0x80) {
+                if (found.in) {
+                    return false;
+                }
                 found.in = static_cast<uint8_t>(address);
-            } else if (!(address & 0x80) && !found.out) {
+            } else {
+                if (found.out) {
+                    return false;
+                }
                 found.out = static_cast<uint8_t>(address);
                 found.outPacket = packet & 0x7ff;
             }
