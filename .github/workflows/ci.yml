@@ -151,11 +151,14 @@ jobs:
           jq -r '.[].file' "$RUNNER_TEMP/compile_commands.json" | sort | diff -u "$RUNNER_TEMP/arm-sources" -
       - name: cppcheck
         if: ${{ !cancelled() && steps.arm-inputs.outcome == 'success' }}
-        run: cppcheck --project="$RUNNER_TEMP/compile_commands.json" --platform=unix32 --error-exitcode=1 -j"$(nproc)"
+        run: |
+          cppcheck --project="$RUNNER_TEMP/compile_commands.json" --platform=unix32 \
+            --enable=warning,portability --error-exitcode=1 -j"$(nproc)"
       - name: clang-tidy
         if: ${{ !cancelled() && steps.arm-inputs.outcome == 'success' }}
         run: |
-          run-clang-tidy -p "$RUNNER_TEMP" -j "$(nproc)" -checks='-*,clang-analyzer-*' \
+          run-clang-tidy -p "$RUNNER_TEMP" -j "$(nproc)" \
+            -checks='-*,clang-analyzer-*,bugprone-sizeof-expression,bugprone-suspicious-memset-usage,bugprone-too-small-loop-variable,bugprone-use-after-move' \
             -warnings-as-errors='*' -header-filter='/(core|platform|hmiapp|tools)/'
       - name: ShellCheck
         if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
