@@ -11,7 +11,6 @@
 #include <cerrno>
 #include <vector>
 
-#include "aa_frame.hpp"
 #include "evo_log.hpp"
 
 namespace evo {
@@ -26,16 +25,8 @@ const uint32_t kCancelMs = 300;
 const char kSessionClosed[] = "session closed";
 const char kStopped[] = "stopped";
 
-// The size of the Android Auto frame at the start of `bytes`, or 0 while it is not whole.
-size_t wholeFrame(const std::vector<uint8_t>& bytes) {
-    if (bytes.size() < aa::frame::kHeaderSize) {
-        return 0;
-    }
-    const aa::FrameHeader header = aa::decodeFrameHeader(&bytes[0]);
-    const size_t size =
-        aa::frame::kHeaderSize + (header.announcesSize() ? aa::frame::kTotalSizeSize : 0) + header.length;
-    return bytes.size() >= size ? size : 0;
-}
+// Maximum local write-unit size (64 KiB payload plus room for its envelope).
+const size_t kWriteUnit = 65536 + 16;
 
 }  // namespace
 
@@ -67,6 +58,9 @@ UsbBridge::~UsbBridge() {
         }
         pthread_join(thread_, nullptr);
     } else {
+        if (device_) {
+            device_->releaseInterface(endpoints_.interface);
+        }
         delete device_;
         if (socket_ >= 0) {
             close(socket_);
@@ -99,7 +93,7 @@ void UsbBridge::run() {
     ELOG("UsbBridge", "ended: %s; %llu bytes from the phone, %llu to it", why,
          static_cast<unsigned long long>(fromPhone_.load()), static_cast<unsigned long long>(toPhone_.load()));
     if (device_) {
-        device_->releaseInterface(0);
+        device_->releaseInterface(endpoints_.interface);
         delete device_;
         device_ = nullptr;
     }
@@ -115,11 +109,11 @@ const char* UsbBridge::carry() {
     in.data.resize(kReadSize);
     out.endpoint = empty.endpoint = endpoints_.out;
     bool reading = false;
-    unsigned writing = 0;  // transfers out in flight: the frame, and the empty packet after it when it needs one
+    UsbTransfer* writing = nullptr;
     uint32_t writingSince = 0;
+    unsigned readTimeouts = 0;
     std::vector<uint8_t> forSession;  // read from the phone, not yet taken by the socket
     size_t forSessionAt = 0;
-    std::vector<uint8_t> forPhone;  // read from the socket: the frame being gathered, and what follows it
     const char* why = nullptr;
     while (!why && !stop_) {
         // One read in flight, unless the session has not yet taken the last one: the phone then waits, as on TCP.
@@ -133,11 +127,7 @@ const char* UsbBridge::carry() {
             }
             reading = true;
         }
-        // One Android Auto frame per transfer, as head units send them.
-        const size_t frame = writing ? 0 : wholeFrame(forPhone);
-        if (frame) {
-            out.data.assign(forPhone.begin(), forPhone.begin() + frame);
-            forPhone.erase(forPhone.begin(), forPhone.begin() + frame);
+        if (!writing && !out.data.empty()) {
             if (!device_->submit(&out)) {
                 const int error = errno;
                 ELOG("UsbBridge", "submit write endpoint 0x%02x failed: errno %d", out.endpoint, error);
@@ -145,26 +135,18 @@ const char* UsbBridge::carry() {
                 why = "write refused";
                 break;
             }
-            writing = 1;
+            writing = &out;
             writingSince = monoMs();
-            // A transfer that fills its last packet does not end for the phone: an empty packet ends it.
-            if (frame % endpoints_.outPacket == 0) {
-                if (!device_->submit(&empty)) {
-                    const int error = errno;
-                    ELOG("UsbBridge", "submit empty write endpoint 0x%02x failed: errno %d", empty.endpoint, error);
-                    phoneGone_ = error == ENODEV;
-                    why = "write refused";
-                    break;
-                }
-                writing = 2;
-            }
         }
         bool reaped = false;
         while (UsbTransfer* transfer = device_->reap()) {
             reaped = true;
             if (transfer == &in) {
                 reading = false;
-                if (transfer->status) {
+                if (transfer->status == -ETIMEDOUT && !transfer->done && ++readTimeouts <= 3) {
+                    continue;
+                }
+                if (transfer->status || transfer->done > in.data.size()) {
                     ELOG("UsbBridge", "read endpoint 0x%02x completion status %d", transfer->endpoint,
                          transfer->status);
                     if (transfer->status == -ENODEV) {
@@ -172,12 +154,13 @@ const char* UsbBridge::carry() {
                     }
                     why = "read failed";
                 } else {
+                    readTimeouts = 0;
                     forSession.assign(in.data.begin(), in.data.begin() + in.done);
                     forSessionAt = 0;
                     fromPhone_ += in.done;
                 }
             } else {
-                --writing;
+                writing = nullptr;
                 if (transfer->status || transfer->done != transfer->data.size()) {
                     ELOG("UsbBridge", "write endpoint 0x%02x completion status %d, %zu of %zu bytes",
                          transfer->endpoint, transfer->status, transfer->done, transfer->data.size());
@@ -187,8 +170,23 @@ const char* UsbBridge::carry() {
                     why = "write failed";
                 } else {
                     toPhone_ += transfer->done;
+                    // Finish a packet-aligned unit only after the payload is confirmed whole.
+                    if (!why && transfer == &out && out.data.size() % endpoints_.outPacket == 0) {
+                        if (device_->submit(&empty)) {
+                            writing = &empty;
+                        } else {
+                            const int error = errno;
+                            ELOG("UsbBridge", "submit empty write endpoint 0x%02x failed: errno %d", empty.endpoint,
+                                 error);
+                            phoneGone_ = error == ENODEV;
+                            why = "write refused";
+                        }
+                    }
                 }
             }
+        }
+        if (reaped && !writing) {
+            out.data.clear();
         }
         if (device_->gone()) {
             phoneGone_ = true;
@@ -200,12 +198,12 @@ const char* UsbBridge::carry() {
         if (forSessionAt < forSession.size()) {
             const ssize_t n =
                 send(socket_, &forSession[forSessionAt], forSession.size() - forSessionAt, MSG_DONTWAIT | MSG_NOSIGNAL);
-            if (n > 0) {
-                forSessionAt += static_cast<size_t>(n);
+            if (n == static_cast<ssize_t>(forSession.size() - forSessionAt)) {
+                forSessionAt = forSession.size();
                 continue;
             }
-            if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
-                why = kSessionClosed;
+            if (n >= 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
+                why = n >= 0 ? "local packet delivery incomplete" : kSessionClosed;
                 continue;
             }
         }
@@ -224,12 +222,16 @@ const char* UsbBridge::carry() {
             continue;
         }
         if (fds[1].revents & POLLIN) {
-            uint8_t bytes[kReadSize];
-            const ssize_t n = recv(socket_, bytes, sizeof(bytes), MSG_DONTWAIT);
-            if (n > 0) {
-                forPhone.insert(forPhone.end(), bytes, bytes + n);
+            out.data.resize(kWriteUnit);
+            const ssize_t n = recv(socket_, out.data.data(), out.data.size(), MSG_DONTWAIT | MSG_TRUNC);
+            if (n > 0 && static_cast<size_t>(n) <= out.data.size()) {
+                out.data.resize(static_cast<size_t>(n));
+            } else if (n > 0) {
+                why = "oversized local write unit";
             } else if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
                 why = kSessionClosed;
+            } else {
+                out.data.clear();
             }
         } else if (fds[1].revents & (POLLERR | POLLHUP | POLLNVAL)) {
             why = kSessionClosed;
@@ -250,8 +252,7 @@ const char* UsbBridge::carry() {
         device_->cancel(&in);
     }
     if (writing) {
-        device_->cancel(&out);
-        device_->cancel(&empty);
+        device_->cancel(writing);
     }
     const uint32_t begin = monoMs();
     while ((reading || writing) && !device_->gone() && monoMs() - begin < kCancelMs) {
@@ -261,12 +262,12 @@ const char* UsbBridge::carry() {
         } else if (transfer == &in) {
             reading = false;
         } else {
-            --writing;
+            writing = nullptr;
         }
     }
     if (reading || writing) {
         // Still held by the kernel: closing the device takes them back, and it must come before the buffers go.
-        device_->releaseInterface(0);
+        device_->releaseInterface(endpoints_.interface);
         delete device_;
         device_ = nullptr;
     }

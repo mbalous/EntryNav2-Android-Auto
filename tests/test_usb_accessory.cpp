@@ -71,6 +71,19 @@ void endpoints() {
     CHECK(!evo::readAccessoryEndpoints(bus.root.c_str(), "1-1", found));
 }
 
+void chargingOnlyFallback() {
+    fake::Bus bus;
+    std::vector<evo::UsbPhone> phones;
+    bus.device("1-1", 1, 2, 0x2717, 0xff40, 0, 0);
+    bus.device("1-2", 1, 3, 0x18d1, 0x2d02, 0, 0xff);
+    bus.device("1-3", 1, 4, 0x0781, 0x5567, 0, 8);
+    evo::listUsbPhones(bus.root.c_str(), "", phones);
+    CHECK(phones.size() == 1 && phones[0].port == "1-1" && !phones[0].accessory);
+    bus.device("1-4", 1, 5, 0x1234, 0x5678, 0, 0);
+    evo::listUsbPhones(bus.root.c_str(), "", phones);
+    CHECK(phones.empty());
+}
+
 void concurrentBusChanges() {
     fake::Bus bus;
     std::atomic<bool> start(false);
@@ -220,6 +233,7 @@ int main() {
     portNames();
     whoIsAsked();
     endpoints();
+    chargingOnlyFallback();
     concurrentBusChanges();
     oldDeviceCannotResetReplacement(false);
     oldDeviceCannotResetReplacement(true);

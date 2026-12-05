@@ -125,14 +125,16 @@ struct Bus {
         put(port, "idVendor", number("%04x", vendor));
         put(port, "idProduct", number("%04x", product));
         put(port, "bDeviceClass", number("%02x", deviceClass));
+        put(port, "bNumInterfaces", "1");
         put(port + ":1.0", "bInterfaceClass", number("%02x", interfaceClass));
+        put(port + ":1.0", "bInterfaceNumber", "00");
         put(port + ":1.0", "bInterfaceSubClass", "01");
         generations[port] = ++nextGeneration;
     }
     // A phone in accessory mode: interface 0 with its two bulk endpoints, as the kernel shows them.
-    void accessory(const std::string& port, unsigned bus, unsigned address) {
+    void accessory(const std::string& port, unsigned bus, unsigned address, unsigned product = 0x2d01) {
         std::lock_guard<std::recursive_mutex> lock(mu);
-        device(port, bus, address, 0x18d1, 0x2d01, 0, 0xff);
+        device(port, bus, address, 0x18d1, product, 0, 0xff);
         const std::string interface = port + ":1.0";
         put(interface, "bInterfaceSubClass", "ff");
         mkdir((root + "/" + interface + "/ep_81").c_str(), 0700);
@@ -159,15 +161,17 @@ struct Phone {
     pthread_mutex_t mu;
     int wake[2];
     Bus* bus;
-    std::string port;
+    std::string port, serial, accessorySerial;
     unsigned busNumber, address, vendor, product, generation;
     bool android;    // answers the accessory protocol request
     bool held;       // another program holds interface 0 (EBUSY)
     int claimErrno;  // non-zero: claimInterface fails with this errno (overrides held)
     int readStatus;
+    bool shortWrite = false;
     bool unplugged;  // the device left: transfers never come back
     bool stuckOut;   // takes no data
     bool staysPut;   // takes the request to start as an accessory, and never becomes one
+    unsigned accessoryProduct = 0x2d01;
     unsigned opens, protocolAsked, started, resets, claims, releases, submissions;
     unsigned probeFailures, protocolVersion;
     unsigned resetGoneAt;
@@ -223,9 +227,12 @@ struct Phone {
         bus = &b;
         port = p;
         if (asAccessory) {
-            bus->accessory(port, busNumber, address);
+            bus->accessory(port, busNumber, address, accessoryProduct);
         } else {
             bus->device(port, busNumber, address, vendor, product, 0, 6);
+        }
+        if (!serial.empty()) {
+            bus->put(port, "serial", serial);
         }
         generation = bus->generation(port);
     }
@@ -318,7 +325,11 @@ public:
             return 0;
         }
         if (phone_.bus) {
-            phone_.bus->accessory(phone_.port, phone_.busNumber, ++phone_.address);
+            phone_.bus->accessory(phone_.port, phone_.busNumber, ++phone_.address, phone_.accessoryProduct);
+            const auto& serial = phone_.accessorySerial.empty() ? phone_.serial : phone_.accessorySerial;
+            if (!serial.empty()) {
+                phone_.bus->put(phone_.port, "serial", serial);
+            }
             phone_.generation = phone_.bus->generation(phone_.port);
         }
         return -ENODEV;  // as when the phone leaves before it acknowledges
@@ -368,6 +379,9 @@ public:
         }
         if (phone_.bus) {
             phone_.bus->device(phone_.port, phone_.busNumber, ++phone_.address, phone_.vendor, phone_.product, 0, 6);
+            if (!phone_.serial.empty()) {
+                phone_.bus->put(phone_.port, "serial", phone_.serial);
+            }
             phone_.generation = phone_.bus->generation(phone_.port);
         }
         return true;
@@ -419,8 +433,8 @@ public:
                 if (phone_.stuckOut) {
                     continue;
                 }
-                phone_.fromCar.push_back(transfer->data);
-                transfer->done = transfer->data.size();
+                transfer->done = phone_.shortWrite ? transfer->data.size() / 2 : transfer->data.size();
+                phone_.fromCar.emplace_back(transfer->data.begin(), transfer->data.begin() + transfer->done);
                 transfer->status = 0;
             }
             pending_.erase(pending_.begin() + i);

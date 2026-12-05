@@ -148,7 +148,7 @@ ServiceApp::Turn ServiceApp::turn(bool service) {
     Turn t;
     pthread_mutex_lock(&mu);
     t.failed = wirelessDone;
-    t.active = session.isActive();
+    t.active = projectionOverUsb ? session.projectionReady() : session.isActive();
     t.onScreen = videoEnabled && t.active && focus && !reverse && !parkAssist;  // what the iDrive app is told
     t.asks = t.active && asking && !focus;
     const uint32_t nowMs = monoMs();
@@ -500,11 +500,28 @@ void ServiceApp::connected(int fd, void* user) {
     static_cast<ServiceApp*>(user)->startProjection(fd, false);
 }
 
-void ServiceApp::usbPhoneReady(int fd) {
-    startProjection(fd, true);
+void ServiceApp::usbPhoneReady(int fd, unsigned openingMinor) {
+    startProjection(fd, true, openingMinor);
 }
 
-void ServiceApp::startProjection(int fd, bool overUsb) {
+UsbHost::End ServiceApp::usbSessionEnd() {
+    switch (session.endReason()) {
+        case aa::AASession::End::Framing:
+        case aa::AASession::End::Tls:
+            return UsbHost::End::Stale;
+        case aa::AASession::End::Lower12:
+            return UsbHost::End::Lower12;
+        case aa::AASession::End::Lower16:
+            return UsbHost::End::Lower16;
+        case aa::AASession::End::Stopped:
+        case aa::AASession::End::Goodbye:
+            return UsbHost::End::Stop;
+        default:
+            return UsbHost::End::Idle;
+    }
+}
+
+void ServiceApp::startProjection(int fd, bool overUsb, unsigned openingMinor) {
     ServiceApp* a = this;
     pthread_mutex_lock(&a->connectMu);
     if (a->stopRequested()) {
@@ -568,7 +585,7 @@ void ServiceApp::startProjection(int fd, bool overUsb) {
     if (!overUsb) {
         a->wifiLink.connected(fd);  // before the session owns fd
     }
-    if (!a->session.start(fd)) {
+    if (!a->session.start(fd, overUsb, openingMinor)) {
         a->server.notifySessionEnded();  // start owns/cleans fd even on failure
     } else {
         a->server.markSessionActive();
