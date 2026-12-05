@@ -69,10 +69,12 @@ void printHead(const Message& message) {
 
 }  // namespace
 
-AASession::AASession()
+AASession::AASession(Clock clock, void* clockData)
     : socket_(-1),
       running_(false),
       thread_(0),
+      clock_(clock),
+      clockData_(clockData),
       vehicleFile_(nullptr),
       softwareVersion_(nullptr),
       carMake_(nullptr),
@@ -293,7 +295,7 @@ void* AASession::threadMain(void* self) {
 }
 
 void AASession::run() {
-    connectedMs_ = locationClockMs();
+    connectedMs_ = nowMs();
     printf("[AASession] Protocol thread active on fd %d.\n", socket_);
     printf("[AASession] Sending VersionRequest (v%u.%u)...\n", kVersionMajor, kVersionMinor);
     if (!sendPlain(channel::kControl, message::versionRequest())) {
@@ -347,14 +349,14 @@ void AASession::finish() {
 
 bool AASession::receiveExactly(uint8_t* to, size_t size) {
     size_t got = 0;
-    uint64_t lastDataMs = locationClockMs();
+    uint64_t lastDataMs = nowMs();
     uint64_t lastPingMs = 0;  // our last ping in this silence, 0: none yet
     unsigned unanswered = 0;  // our pings sent in this silence
     const int wakeFd = inbox_.wakeFd();
     // The car input and our pings are sent from this loop: a send that fails there ends it too.
     while (got < size && running() && !sendBroken_) {
         // Checked at every turn, data or not: bytes that trickle in keep the silence from ever counting.
-        if (!tls_.established() && locationClockMs() - connectedMs_ >= kTlsDeadlineMs) {
+        if (!tls_.established() && nowMs() - connectedMs_ >= kTlsDeadlineMs) {
             printf("[AASession] TLS still not established %u s after the connection: session ends.\n",
                    static_cast<unsigned>(kTlsDeadlineMs / 1000));
             return false;
@@ -406,8 +408,8 @@ bool AASession::receiveExactly(uint8_t* to, size_t size) {
         }
         if (ready == 0 || !(fds[0].revents & (POLLIN | POLLERR | POLLHUP | POLLNVAL))) {
             // Silence is measured on the clock: car input wakes this loop far more often than once a second.
-            const uint64_t nowMs = locationClockMs();
-            const uint64_t silentMs = nowMs - lastDataMs;
+            const uint64_t now = nowMs();
+            const uint64_t silentMs = now - lastDataMs;
             if (silentMs >= kSilenceMs) {
                 printf(
                     "[AASession] No data from phone for %u s (%u pings of ours unanswered): treating session as "
@@ -415,8 +417,8 @@ bool AASession::receiveExactly(uint8_t* to, size_t size) {
                     static_cast<unsigned>(silentMs / 1000), unanswered);
                 return false;
             }
-            if (silentMs >= kPingAfterMs && (!lastPingMs || nowMs - lastPingMs >= kPingEveryMs) && askPhone(silentMs)) {
-                lastPingMs = nowMs;
+            if (silentMs >= kPingAfterMs && (!lastPingMs || now - lastPingMs >= kPingEveryMs) && askPhone(silentMs)) {
+                lastPingMs = now;
                 ++unanswered;
             }
             continue;
@@ -429,7 +431,7 @@ bool AASession::receiveExactly(uint8_t* to, size_t size) {
         if (n <= 0) {
             return false;
         }
-        lastDataMs = locationClockMs();
+        lastDataMs = nowMs();
         if (lastReceivedMs_ && lastDataMs - lastReceivedMs_ > longestSilenceMs_.load()) {
             longestSilenceMs_.store(static_cast<uint32_t>(lastDataMs - lastReceivedMs_));
         }
@@ -789,7 +791,7 @@ bool AASession::sendVideoFocus(bool projected, bool unrequested) {
 // A lost frame leaves the picture broken until the phone's next keyframe: the focus is taken away and given back at
 // once, which restarts the phone's encoder with one (keyframe_request.hpp). Only while the picture is projected.
 void AASession::askKeyframe() {
-    if (!videoReady_ || !projected_ || !keyframe_.allow(locationClockMs())) {
+    if (!videoReady_ || !projected_ || !keyframe_.allow(nowMs())) {
         return;
     }
     const bool sent = sendVideoFocus(false, true) && sendVideoFocus(true, true);

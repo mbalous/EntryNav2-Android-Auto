@@ -17,6 +17,11 @@
 #include "usb_bridge.hpp"
 
 namespace evo {
+
+uint32_t UsbHost::nowMs() {
+    return monoMs();
+}
+
 namespace {
 
 const unsigned kMaxResets = 3;        // per phone, until a session held or the phone is plugged in again
@@ -71,7 +76,7 @@ private:
     bool recentlyKnown(const UsbPhone& phone) const {
         const std::map<std::string, KnownPhone>::const_iterator it = known_.find(phone.port);
         return it != known_.end() && it->second.vendor == phone.vendor && it->second.product == phone.product &&
-               monoMs() - it->second.confirmedAt < kKnownPhoneMs;
+               host_.nowMs() - it->second.confirmedAt < kKnownPhoneMs;
     }
 
     // Sleeps, but not past a stop request.
@@ -123,7 +128,7 @@ private:
             }
             return false;
         }
-        if (host_.projectionBusy() || (quiet_ && monoMs() - quietSince_ < setup_.afterResetMs)) {
+        if (host_.projectionBusy() || (quiet_ && host_.nowMs() - quietSince_ < setup_.afterResetMs)) {
             return false;
         }
         quiet_ = false;
@@ -163,8 +168,8 @@ private:
             empty_ = false;
         } else if (!empty_) {
             empty_ = true;
-            emptySince_ = monoMs();
-        } else if (monoMs() - emptySince_ >= kUnpluggedMs) {
+            emptySince_ = host_.nowMs();
+        } else if (host_.nowMs() - emptySince_ >= kUnpluggedMs) {
             ours_.clear();
             unanswered_.clear();
             counts_.clear();
@@ -193,7 +198,7 @@ private:
     }
 
     void bridgeEnded() {
-        const uint32_t lasted = monoMs() - bridgeStart_;
+        const uint32_t lasted = host_.nowMs() - bridgeStart_;
         const bool spoke = bridge_->bytesFromPhone() > 0;
         const bool left = bridge_->phoneLeft();
         const bool gone = bridge_->phoneGone();
@@ -202,7 +207,7 @@ private:
         if (bridgeKnown_) {
             std::map<std::string, KnownPhone>::iterator known = known_.find(bridgePort_);
             if (known != known_.end()) {
-                known->second.confirmedAt = monoMs();
+                known->second.confirmedAt = host_.nowMs();
             }
         }
         knownSwitch_.erase(bridgePort_);
@@ -268,10 +273,10 @@ private:
             return false;
         }
         bridgePort_ = phone.port;
-        bridgeStart_ = monoMs();
+        bridgeStart_ = host_.nowMs();
         const std::map<std::string, KnownPhone>::const_iterator known = known_.find(phone.port);
         bridgeKnown_ = knownSwitch_.count(phone.port) && known != known_.end() &&
-                       monoMs() - known->second.confirmedAt < kKnownPhoneMs;
+                       host_.nowMs() - known->second.confirmedAt < kKnownPhoneMs;
         ELOG("UsbLoop", "phone on %s (bus %u, address %u) in accessory mode: starting Android Auto", phone.port.c_str(),
              phone.bus, phone.address);
         host_.usbPhoneReady(fds[1]);
@@ -312,7 +317,7 @@ private:
              phone.port.c_str(), c.resets, kMaxResets);
         ours_.insert(phone.port);  // whatever comes back on this port is fresh
         quiet_ = true;
-        quietSince_ = monoMs();
+        quietSince_ = host_.nowMs();
         return false;
     }
 
@@ -333,7 +338,7 @@ private:
             KnownPhone& known = known_[phone.port];
             known.vendor = phone.vendor;
             known.product = phone.product;
-            known.confirmedAt = monoMs();
+            known.confirmedAt = host_.nowMs();
         }
         if (result == kSwitchProbeFailed || knownStall) {
             ProbeRetry& retry = probeRetries_[phone.port];
@@ -383,8 +388,8 @@ private:
              phone.product, phone.port.c_str(), protocol);
         ours_.insert(phone.port);
         // The car's own USB service opens new accessories too: be there when it comes back.
-        const uint32_t begin = monoMs();
-        while (!host_.stopRequested() && monoMs() - begin < setup_.returnMs) {
+        const uint32_t begin = host_.nowMs();
+        while (!host_.stopRequested() && host_.nowMs() - begin < setup_.returnMs) {
             UsbPhone back;
             AccessoryEndpoints endpoints;
             if (readUsbDevice(setup_.sysfs, phone.port, back) && back.accessory && back.address != phone.address &&

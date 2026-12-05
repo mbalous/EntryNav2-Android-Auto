@@ -244,14 +244,25 @@ You need Linux or WSL with Docker, and for the ARM build **a copy of the car's s
 (`HU_ROOTFS` to change it). That copy holds BMW files: it never goes into git. PC tests and the optional link-only ARM
 SDK below do not need it.
 
+For a local archive that installs **by SSH only**, build the Docker image once, then run:
+
+```sh
+docker build -t entrynav2-tc:4.7 toolchain              # once: GCC 4.7 for ARMv7 hard-float
+make package-local                                     # artifacts/entrynav2-android-auto-<version>-armhf.tar
+```
+
+Local packaging reuses unchanged ARM objects and verifies the programs and plugin before writing the unsigned archive
+and its SHA-256 file. It needs `qemu-arm`, GNU `readelf` and Python `pyelftools`. Set `ARM_JOBS` to change the default
+of four compiler jobs. The full release checks are separate:
+
 ```sh
 make check                                              # style, content checks, PC tests: what CI runs
-docker build -t entrynav2-tc:4.7 toolchain              # once: GCC 4.7 for ARMv7 hard-float
 bash toolchain/tc.sh make -j4 all hmiapp test-arm-all   # ARM programs, linked against the car's libraries
 python3 -I tests/run_qemu.py                            # ARM tests under QEMU with the car's libraries
 make verify_binary verify_wireless                      # record the programs that passed
-python3 tools/package_release.py --unsigned             # artifacts/entrynav2-android-auto-<version>-armhf.tar
 ```
+
+For release signing and publishing, see [CONTRIBUTING.md](CONTRIBUTING.md#publier-une-version).
 
 For an **opt-in build without a car system**, build the base image above, then:
 

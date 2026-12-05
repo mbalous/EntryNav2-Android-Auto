@@ -15,6 +15,7 @@ namespace evo {
 class UsbHost {
 public:
     virtual bool stopRequested() = 0;
+    virtual uint32_t nowMs();
     // A phone connection is being prepared or its Android Auto session runs: no new phone meanwhile.
     virtual bool projectionBusy() = 0;
     // A phone is ready: the socket carries its Android Auto bytes, as a TCP connection does. The host owns it.

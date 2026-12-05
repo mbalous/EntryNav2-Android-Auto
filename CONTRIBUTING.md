@@ -106,6 +106,9 @@ l'iDrive en français. Chaque fichier source commence par :
 
 ## Publier une version
 
+Pour une archive locale non signee, installable par SSH uniquement : `make package-local`. Cette commande ne
+remplace pas les tests de publication ci-dessous.
+
 1. `make check`, la compilation ARM, `tests/run_qemu.py`, `make verify_binary verify_wireless`.
 2. Mettre à jour `VERSION`, `CHANGELOG.md` et `CHANGELOG.en.md` (section de la version, date, « PC » ou
    « voiture »), et le numéro des commandes de `docs/INSTALLATION.md` et `docs/INSTALLATION.en.md` :
