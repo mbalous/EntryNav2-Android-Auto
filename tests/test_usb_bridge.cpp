@@ -32,7 +32,8 @@ struct Link {
     fake::Phone phone;
     int session;  // the session's end of the socket pair
     evo::UsbBridge* bridge;
-    Link() {
+    explicit Link(bool unplugged = false) {
+        phone.unplugged = unplugged;
         int fds[2];
         CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
         session = fds[1];
@@ -63,7 +64,7 @@ struct Link {
     bool sessionSeesEnd() {
         pollfd p = {session, POLLIN, 0};
         uint8_t byte;
-        return poll(&p, 1, 2000) == 1 && recv(session, &byte, 1, 0) <= 0;
+        return poll(&p, 1, 2000) == 1 && recv(session, &byte, 1, 0) == 0;
     }
     bool finished() {
         return fake::within(2000, [this]() { return bridge->finished(); });
@@ -120,13 +121,69 @@ void slowSession() {
     CHECK(link.sessionReads(all.size()) == all && !link.bridge->finished());
 }
 
+void checkDisconnected(Link& link) {
+    CHECK(link.sessionSeesEnd());
+    CHECK(link.finished());
+    CHECK(link.bridge->phoneLeft());
+    CHECK(link.bridge->phoneGone());
+    CHECK(link.phone.count(&fake::Phone::releases) == 1);
+}
+
+void unplugBeforeSubmission() {
+    fake::Phone phone;
+    fake::Device device(phone);
+    phone.set(&fake::Phone::unplugged, true);
+    evo::UsbTransfer transfer;
+    errno = EIO;
+    CHECK(!device.submit(&transfer));
+    CHECK(errno == ENODEV);
+    CHECK(phone.count(&fake::Phone::submissions) == 0);
+    phone.set(&fake::Phone::unplugged, false);
+    CHECK(device.reap() == nullptr);
+    Link link(true);
+    checkDisconnected(link);
+    CHECK(link.phone.count(&fake::Phone::submissions) == 0);
+}
+
 void phoneUnplugged() {
+    Link link;
+    CHECK(fake::within(2000, [&]() { return link.phone.count(&fake::Phone::submissions) == 1; }));
+    link.phone.set(&fake::Phone::unplugged, true);
+    checkDisconnected(link);
+    CHECK(link.phone.count(&fake::Phone::submissions) == 1);
+}
+
+void phoneUnpluggedAfterData() {
     Link link;
     link.phone.say(Bytes(10, 1));
     CHECK(link.sessionReads(10).size() == 10);
     link.phone.set(&fake::Phone::unplugged, true);
-    CHECK(link.sessionSeesEnd() && link.finished() && link.bridge->phoneLeft());
-    CHECK(link.phone.count(&fake::Phone::releases) == 1);
+    checkDisconnected(link);
+}
+
+void readFailureIsNotDisappearance() {
+    FILE* log = tmpfile();
+    CHECK(log != nullptr);
+    fflush(stdout);
+    const int saved = dup(STDOUT_FILENO);
+    CHECK(saved >= 0 && dup2(fileno(log), STDOUT_FILENO) >= 0);
+    {
+        Link link;
+        link.phone.failRead(-EIO);
+        CHECK(link.sessionSeesEnd());
+        CHECK(link.finished());
+        CHECK(link.bridge->phoneLeft());
+        CHECK(!link.bridge->phoneGone());
+        CHECK(link.phone.count(&fake::Phone::releases) == 1);
+    }
+    fflush(stdout);
+    CHECK(dup2(saved, STDOUT_FILENO) >= 0);
+    close(saved);
+    rewind(log);
+    char text[1024] = "";
+    CHECK(fread(text, 1, sizeof(text) - 1, log) > 0);
+    CHECK(strstr(text, "read endpoint 0x81 completion status -5") != nullptr);
+    fclose(log);
 }
 
 void sessionCloses() {
@@ -178,7 +235,10 @@ int main() {
     toThePhone();
     fromThePhone();
     slowSession();
+    unplugBeforeSubmission();
     phoneUnplugged();
+    phoneUnpluggedAfterData();
+    readFailureIsNotDisappearance();
     sessionCloses();
     stopped();
     phoneTakesNothing();
