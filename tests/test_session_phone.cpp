@@ -286,9 +286,8 @@ unsigned audioIndex(uint8_t channel) {
     return channel == 9 ? 1 : channel == 16 ? 2 : 0;
 }
 
-uint64_t onAudioData(uint8_t channel, uint32_t session, const uint8_t* pcm, size_t len, uint64_t pts, void* user) {
-    event(format("audio data ch=%u session=%u pts=%llu ", channel, session, static_cast<unsigned long long>(pts)) +
-          hex(pcm, len));
+uint64_t onAudioData(uint8_t channel, uint32_t session, const uint8_t* pcm, size_t len, void* user) {
+    event(format("audio data ch=%u session=%u ", channel, session) + hex(pcm, len));
     FakeAudio& audio = *static_cast<FakeAudio*>(user);
     const unsigned index = audioIndex(channel);
     pthread_mutex_lock(&audio.mutex);
@@ -1214,10 +1213,10 @@ std::string directAudioSession() {
     phone.headUnitPings(30, false);
     const std::vector<std::string> events = takeEvents();
     const std::vector<std::string> expected = {
-        "audio stream ch=8 session=7 config=1 start=1",   "audio data ch=8 session=7 pts=3 1122",
+        "audio stream ch=8 session=7 config=1 start=1",   "audio data ch=8 session=7 1122",
         "audio stream ch=8 session=7 config=1 start=0",   "audio stream ch=8 session=9 config=0 start=1",
-        "audio stream ch=9 session=11 config=0 start=1",  "audio data ch=9 session=11 pts=4 01020304",
-        "audio stream ch=16 session=12 config=0 start=1", "audio data ch=16 session=12 pts=7 3344",
+        "audio stream ch=9 session=11 config=0 start=1",  "audio data ch=9 session=11 01020304",
+        "audio stream ch=16 session=12 config=0 start=1", "audio data ch=16 session=12 3344",
         "audio stream ch=16 session=12 config=0 start=0", "audio stream ch=8 session=9 config=0 start=0",
     };
     if (events != expected) {

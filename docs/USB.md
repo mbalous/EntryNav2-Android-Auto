@@ -23,10 +23,9 @@ et redémarrer le service pour réessayer. Si la libération d'une route ne peut
 est refusée plutôt que de risquer un conflit avec le son de la voiture. Les appels restent gérés par le Bluetooth
 mains libres de la voiture ; le sans-fil garde son comportement Bluetooth actuel.
 
-L'outil de développement `evo-check --audio-routes` lit la table des connexions audio sans construire ni supprimer de
-route ; `evo-check --context` relève notamment la configuration ALSA et la version du système. Ces relevés ne prouvent
-pas qu'une route soit utilisable. Le contexte contient aussi des informations réseau : les retirer avant de partager
-sa sortie.
+`evo-check --context` relève notamment la version du système. Examiner `/etc/asound.conf` pour les noms des PCM et
+les messages `[AudioRoute]` et `[AudioOutput]` dans le journal du service. Ni une route accordée ni un PCM ouvert ne
+prouvent que le son est audible. Retirer les informations réseau avant de partager la sortie du diagnostic.
 
 Avant utilisation en route, vérifier voiture à l'arrêt : musique et volume, guidage pendant la radio et la musique,
 Assistant et micro, appels mains libres et reprise, changement de source, puis arrêt et débranchement. Vérifier aussi

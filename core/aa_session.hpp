@@ -40,7 +40,7 @@ using NavStatusCallback = void (*)(uint16_t, const uint8_t*, size_t, void*);
 // Channel 8: mono 16/48 kHz; channel 9: stereo 48 kHz; channel 16: mono 16 kHz. All S16LE.
 // Data returns a per-channel cumulative 48 kHz frame marker, or zero when rejected. Progress returns the
 // cumulative frames removed from that channel's queue, including discarded frames, or zero if temporarily busy.
-using AudioDataCallback = uint64_t (*)(uint8_t, uint32_t, const uint8_t*, size_t, uint64_t, void*);
+using AudioDataCallback = uint64_t (*)(uint8_t, uint32_t, const uint8_t*, size_t, void*);
 using AudioStreamCallback = void (*)(uint8_t, uint32_t, uint32_t, bool, void*);
 using AudioProgressCallback = uint64_t (*)(uint8_t, void*);
 

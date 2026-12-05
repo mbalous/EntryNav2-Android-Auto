@@ -63,14 +63,15 @@ int main(int argc, char** argv) {
     typedef int (*Get)();
     typedef void (*Set)(int);
     Get written = nullptr, promptWritten = nullptr, promptDelayChecks = nullptr, promptDropped = nullptr;
-    Set error = nullptr, promptDelay = nullptr;
+    Set error = nullptr, promptDelay = nullptr, stuck = nullptr;
     *reinterpret_cast<void**>(&written) = dlsym(lib, "fake_audio_written");
     *reinterpret_cast<void**>(&promptWritten) = dlsym(lib, "fake_audio_prompt_written");
     *reinterpret_cast<void**>(&error) = dlsym(lib, "fake_audio_error");
     *reinterpret_cast<void**>(&promptDelay) = dlsym(lib, "fake_audio_prompt_delay");
     *reinterpret_cast<void**>(&promptDelayChecks) = dlsym(lib, "fake_audio_prompt_delay_checks");
     *reinterpret_cast<void**>(&promptDropped) = dlsym(lib, "fake_audio_prompt_dropped");
-    assert(written && promptWritten && error && promptDelay && promptDelayChecks && promptDropped);
+    *reinterpret_cast<void**>(&stuck) = dlsym(lib, "fake_audio_stuck");
+    assert(written && promptWritten && error && promptDelay && promptDelayChecks && promptDropped && stuck);
 
     evo::AudioRoute route;
     Port port;
@@ -80,6 +81,7 @@ int main(int argc, char** argv) {
     route.tick(evo::monoMs(), port);
     assert(route.ready());
     evo::AudioPlayer player;
+    assert(!player.startRouted(route, "missing", "prompt", argv[1]));
     assert(player.startRouted(route, "test", "prompt", argv[1]));
     const uint8_t voice[] = {1, 0, 2, 0};
     promptDelay(6);
@@ -119,7 +121,7 @@ int main(int argc, char** argv) {
     assert(promptDropped() == drops + 1);
 
     player.setCall(true);
-    evo::AudioPlayer::data(8, 1, voice, sizeof(voice), 0, &player);
+    evo::AudioPlayer::data(8, 1, voice, sizeof(voice), &player);
     usleep(50000);
     assert(promptWritten() == 6);
     route.tick(evo::monoMs() + 1100, port);
@@ -211,7 +213,7 @@ int main(int argc, char** argv) {
     std::vector<uint8_t> buffered(12000 * 4, 0);
     uint64_t marker = 0;
     for (unsigned i = 0; i < 200 && !marker; ++i) {
-        marker = evo::AudioPlayer::data(9, 5, buffered.data(), buffered.size(), 0, &delayed);
+        marker = evo::AudioPlayer::data(9, 5, buffered.data(), buffered.size(), &delayed);
         if (!marker) {
             usleep(10000);
         }
@@ -224,6 +226,7 @@ int main(int argc, char** argv) {
     assert(delayedPort.messages.back().function == 0x53);
     answer(delayedRoute, delayedPort.messages.back());
     delayedRoute.tick(evo::monoMs(), delayedPort);
+    stuck(1);
     table(delayedRoute, {0x315});
     delayedRoute.tick(evo::monoMs(), delayedPort);
     uint64_t progress = 0;
@@ -234,7 +237,12 @@ int main(int argc, char** argv) {
         }
     }
     assert(progress >= 2400 && progress <= marker);  // trim to 200 ms counts as discarded progress
+    for (unsigned i = 0; i < 400 && !delayed.failure(); ++i) {
+        usleep(10000);
+    }
+    assert(delayed.failure() == -ETIMEDOUT);
     delayed.stop();
+    stuck(0);
     delayedRoute.tick(evo::monoMs() + 1200, delayedPort);
     table(delayedRoute, {0x315});
     delayedRoute.tick(evo::monoMs() + 1201, delayedPort);

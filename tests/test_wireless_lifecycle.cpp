@@ -137,40 +137,6 @@ static bool linkClosedWithin(unsigned ms) {
     return !fixtureLink;
 }
 
-static void usbAudioFailure(const char* library) {
-    void* fake = dlopen(library, RTLD_NOW | RTLD_LOCAL);
-    assert(fake);
-    typedef void (*SetError)(int);
-    SetError setError = nullptr;
-    *reinterpret_cast<void**>(&setError) = dlsym(fake, "fake_audio_error");
-    assert(setError);
-    evo::ServiceApp app(50000, false, &quitFlag);
-    app.session.setDisconnectCallback(evo::ServiceApp::ended, &app);
-    assert(app.audioPlayer.start("test", library));
-    app.directAudio = app.projectionOverUsb = true;
-    int pair[2];
-    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
-    assert(app.session.start(pair[0]));
-    const uint8_t pcm[] = {1, 0, 2, 0};
-    setError(-EIO);
-    evo::AudioPlayer::stream(9, 7, 0, true, &app.audioPlayer);
-    submitAudio(app.audioPlayer, 9, 7, pcm, sizeof(pcm));
-    for (unsigned i = 0; i < 200 && !app.audioPlayer.failure(); ++i) {
-        usleep(10000);
-    }
-    assert(app.audioPlayer.failure() == -EIO);
-    app.turn(false);
-    for (unsigned i = 0; i < 200 && app.session.isActive(); ++i) {
-        usleep(10000);
-    }
-    app.session.stop();
-    assert(!app.session.isActive() && app.audioBlocked && !app.directAudio && !app.session.phoneSaidGoodbye());
-    app.audioPlayer.stop();
-    close(pair[1]);
-    dlclose(fake);
-    puts("PASS USB audio failure: interrupted session, no playback fallback");
-}
-
 static void usbAudioUnavailable() {
     evo::ServiceApp app(50000, false, &quitFlag);
     app.markReady();
@@ -211,6 +177,68 @@ static void audioGateResult(evo::AudioRoute& route, AudioGatePort& port) {
     assert(port.data.size() == 4);
     evo::VmostMsgView message = {0, 3, 0, port.function, 0xD, 2, &port.data[0]};
     route.onMessage(message);
+}
+
+static void usbAudioFailure(const char* library) {
+    void* fake = dlopen(library, RTLD_NOW | RTLD_LOCAL);
+    assert(fake);
+    typedef void (*SetError)(int);
+    SetError setError = nullptr;
+    *reinterpret_cast<void**>(&setError) = dlsym(fake, "fake_audio_error");
+    assert(setError);
+    evo::ServiceApp app(50000, false, &quitFlag);
+    AudioGatePort port;
+    app.audioRoute.enable(true);
+    app.audioRoute.tick(evo::monoMs(), port);
+    audioGateTable(app.audioRoute, false);
+    app.audioRoute.tick(evo::monoMs(), port);
+    port.function = 0;
+    app.session.setDisconnectCallback(evo::ServiceApp::ended, &app);
+    assert(app.audioPlayer.startRouted(app.audioRoute, "test", "prompt", library));
+    app.directAudio = app.projectionOverUsb = true;
+    int pair[2];
+    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
+    assert(app.session.start(pair[0]));
+    const uint8_t pcm[] = {1, 0, 2, 0};
+    setError(-EIO);
+    evo::AudioPlayer::stream(9, 7, 0, true, &app.audioPlayer);
+    submitAudio(app.audioPlayer, 9, 7, pcm, sizeof(pcm));
+    for (unsigned i = 0; i < 200 && port.function != 0xC03; ++i) {
+        app.audioRoute.tick(evo::monoMs(), port);
+        usleep(10000);
+    }
+    assert(port.function == 0xC03);
+    audioGateTable(app.audioRoute, false);
+    app.audioRoute.tick(evo::monoMs(), port);
+    assert(port.function == 0x53);
+    audioGateResult(app.audioRoute, port);
+    app.audioRoute.tick(evo::monoMs(), port);
+    audioGateTable(app.audioRoute, true);
+    app.audioRoute.tick(evo::monoMs(), port);
+    for (unsigned i = 0; i < 200 && !app.audioPlayer.failure(); ++i) {
+        usleep(10000);
+    }
+    assert(app.audioPlayer.failure() == -EIO);
+    app.turn(false);
+    for (unsigned i = 0; i < 200 && app.session.isActive(); ++i) {
+        usleep(10000);
+    }
+    app.session.stop();
+    assert(!app.session.isActive() && app.audioBlocked && !app.directAudio && !app.session.phoneSaidGoodbye());
+    app.audioPlayer.stop();
+    const uint32_t release = evo::monoMs() + 1200;
+    app.audioRoute.tick(release, port);
+    audioGateTable(app.audioRoute, true);
+    app.audioRoute.tick(release + 1, port);
+    assert(port.function == 0x54);
+    audioGateResult(app.audioRoute, port);
+    app.audioRoute.tick(release + 2, port);
+    audioGateTable(app.audioRoute, false);
+    app.audioRoute.tick(release + 3, port);
+    app.audioRoute.finish(port);
+    close(pair[1]);
+    dlclose(fake);
+    puts("PASS USB audio failure: interrupted session, no playback fallback");
 }
 
 struct AudioGateConnection {

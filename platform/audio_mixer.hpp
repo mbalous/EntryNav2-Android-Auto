@@ -1,6 +1,6 @@
 // Copyright (c) 2026 mbalous
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
-// Bounded 48 kHz stereo output from the Android Auto media and mono speech streams.
+// Bounded 48 kHz playback: stereo media and system mix, separate mono guidance.
 #ifndef ENTRY_AAD_PLATFORM_AUDIO_MIXER_HPP
 #define ENTRY_AAD_PLATFORM_AUDIO_MIXER_HPP
 
@@ -45,23 +45,23 @@ public:
 
     bool pushSystem(const uint8_t* pcm, size_t bytes) { return pushMono(system_, pcm, bytes, 0); }
 
-    // Stereo S16 output, at most maxFrames. Speech and system audio duck media.
-    size_t read(int16_t* out, size_t maxFrames, bool media = true, bool speech = true, bool system = true) {
-        if (!out) {
-            return 0;
-        }
+    size_t readMedia(int16_t* out, size_t maxFrames) {
         size_t written = 0;
-        while (written < maxFrames &&
-               ((media && media_.size()) || (speech && speech_.size()) || (system && system_.size()))) {
-            int16_t left = 0, right = 0, voice = 0, tone = 0, unused = 0;
-            if (media) {
-                media_.pop(left, right);
-            }
-            const bool speaking = speech && speech_.pop(voice, unused);
-            const bool sounding = system && system_.pop(tone, unused);
-            const int gain = speaking || sounding ? 30 : 100;
-            out[written * 2] = clamp((int(left) * gain) / 100 + voice + tone);
-            out[written * 2 + 1] = clamp((int(right) * gain) / 100 + voice + tone);
+        while (written < maxFrames && (media_.size() || system_.size())) {
+            int16_t left = 0, right = 0, tone = 0, unused = 0;
+            media_.pop(left, right);
+            const int gain = system_.pop(tone, unused) ? 30 : 100;
+            out[written * 2] = clamp((int(left) * gain) / 100 + tone);
+            out[written * 2 + 1] = clamp((int(right) * gain) / 100 + tone);
+            ++written;
+        }
+        return written;
+    }
+
+    size_t readSpeech(int16_t* out, size_t maxFrames) {
+        size_t written = 0;
+        int16_t unused;
+        while (written < maxFrames && speech_.pop(out[written], unused)) {
             ++written;
         }
         return written;

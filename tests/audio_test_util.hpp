@@ -12,7 +12,7 @@ inline uint64_t submitAudio(evo::AudioPlayer& player, uint8_t channel, uint32_t 
                             size_t bytes) {
     uint64_t marker = 0;
     for (unsigned i = 0; i < 200 && !marker; ++i) {
-        marker = evo::AudioPlayer::data(channel, session, pcm, bytes, 0, &player);
+        marker = evo::AudioPlayer::data(channel, session, pcm, bytes, &player);
         if (!marker) {
             usleep(10000);
         }

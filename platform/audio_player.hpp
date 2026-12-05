@@ -26,7 +26,6 @@ public:
     AudioPlayer& operator=(const AudioPlayer&) = delete;
 
     // Called before session discovery. False means direct playback is unavailable.
-    bool start(const char* pcm, const char* library = "libasound.so.2");
     bool startRouted(AudioRoute& route, const char* mediaPcm, const char* promptPcm,
                      const char* library = "libasound.so.2");
     void stop();
@@ -35,14 +34,13 @@ public:
     void setCall(bool active);
 
     // The session callbacks copy to bounded buffers; no ALSA operation runs on the session thread.
-    static uint64_t data(uint8_t channel, uint32_t session, const uint8_t* pcm, size_t bytes, uint64_t pts, void* user);
+    static uint64_t data(uint8_t channel, uint32_t session, const uint8_t* pcm, size_t bytes, void* user);
     static void stream(uint8_t channel, uint32_t session, uint32_t config, bool started, void* user);
     static uint64_t progress(uint8_t channel, void* user);
 
 private:
     static void* threadMain(void* user);
     void run();
-    bool startWorker();
     size_t queued(unsigned index) const;
     void clear(unsigned index);
 
