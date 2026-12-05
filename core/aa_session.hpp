@@ -38,7 +38,8 @@ using NavStatusCallback = void (*)(uint16_t, const uint8_t*, size_t, void*);
 
 class AASession {
 public:
-    AASession();
+    using Clock = uint64_t (*)(void*);
+    explicit AASession(Clock clock = nullptr, void* clockData = nullptr);
     ~AASession();
 
     // Takes the socket and starts the session thread; a session still running is ended first, and its ended
@@ -117,6 +118,7 @@ private:
     void closeSocket();
     void finish();
     void resetCounters();
+    uint64_t nowMs() const { return clock_ ? clock_(clockData_) : locationClockMs(); }
 
     // The wire (aa_session.cpp).
     bool receiveExactly(uint8_t* to, size_t size);  // also sends the car's input when it is posted
@@ -163,6 +165,8 @@ private:
     int socket_;    // guarded by socketLock_
     bool running_;  // guarded by socketLock_
     pthread_t thread_;
+    const Clock clock_;
+    void* const clockData_;
 
     Callback<SessionEndedCallback> ended_;
     Callback<VideoFrameCallback> video_;

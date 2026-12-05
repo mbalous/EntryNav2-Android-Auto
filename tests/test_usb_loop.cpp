@@ -35,8 +35,10 @@ struct Host : evo::UsbHost {
     std::atomic<bool> stop, busy;
     std::atomic<int> fd;
     std::atomic<unsigned> handed, turns;
-    Host() : stop(false), busy(false), fd(-1), handed(0), turns(0) {}
+    std::atomic<uint32_t> clockOffset;
+    Host() : stop(false), busy(false), fd(-1), handed(0), turns(0), clockOffset(0) {}
     bool stopRequested() override { return stop; }
+    uint32_t nowMs() override { return fake::nowMs() + clockOffset.load(); }
     bool projectionBusy() override {
         ++turns;
         return busy;
@@ -82,6 +84,10 @@ struct Run {
     }
     bool handed(unsigned count) {
         return fake::within(4000, [&]() { return host.handed == count; });
+    }
+    void waitTwoTurns() {
+        const unsigned before = host.turns;
+        CHECK(fake::within(4000, [&]() { return host.turns - before >= 2; }));
     }
 };
 
@@ -257,19 +263,21 @@ void longSessionRenewsKnownPhone() {
     phone.plug(bus, "1-1");
     Run run(bus);
     CHECK(run.handed(1));
-    usleep(31000000);
+    run.host.clockOffset += 31000;
     phone.failProbes(1, -EPIPE);
     endSpokenSession(run, phone);
     CHECK(run.handed(2));
     CHECK(phone.count(&fake::Phone::protocolAsked) == 3);
     endSpokenSession(run, phone);
     bus.remove("1-1");
-    usleep(32000000);
+    run.waitTwoTurns();
+    run.host.clockOffset += 32000;
+    run.waitTwoTurns();
     phone.failProbes(2, -EPIPE);
     phone.setAddress(40);
     phone.plug(bus, "1-1");
     CHECK(fake::within(3000, [&]() { return phone.count(&fake::Phone::protocolAsked) == 4; }));
-    usleep(500000);
+    run.waitTwoTurns();
     CHECK(phone.count(&fake::Phone::protocolAsked) == 4 && run.host.handed == 2);
     run.end();
 }

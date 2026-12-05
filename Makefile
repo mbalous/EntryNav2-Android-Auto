@@ -63,11 +63,11 @@ LIFECYCLE_OBJ = $(PLATFORM_OBJ) platform/evo_touch.o platform/evo_knob.o platfor
 
 VIDEO_LIBS = -l:libxsvideo.so.4 -l:libdrm_omap.so.1 -l:libdrm.so.2 -lpthread -lrt
 
-.PHONY: all compile-arm daemon hmiapp dev-tools check style clean verify_core verify_binary verify_wireless verify_repo \
+.PHONY: all compile-arm daemon hmiapp dev-tools check style clean verify_core verify_binary verify_wireless verify_repo package-local \
         test-arm-all test-pb-arm-build test-sdr-arm-build test-kombi-arm-build \
         test-session-silence-arm-build test-presentation-arm-build test-wireless-lifecycle-arm-build \
         test-gps-arm-build test-supervisor-arm-build test-hmiapp-arm-build test-spawn-arm-build test-lm-cli-arm-build \
-        test-phone-arm-build test-usb-arm-build test-wifi-arm-build test-update-arm-build
+        test-phone-arm-build test-usb-arm-build test-wifi-arm-build test-update-arm-build test-media-arm-build
 all: daemon aa-supervisor hmiapp
 
 %.o: %.cpp
@@ -142,6 +142,13 @@ verify_binary:
 verify_wireless:
 	python3 tools/verify_wireless.py
 
+ARM_JOBS ?= 4
+package-local:
+	bash toolchain/tc.sh make -j$(ARM_JOBS) all
+	python3 tools/verify_binary.py
+	python3 tools/verify_wireless.py
+	python3 tools/package_release.py --unsigned
+
 # Style tools: on the PATH, or in STYLE_TOOLS (a folder holding clang-format and ruff, e.g. a virtual environment's bin).
 STYLE_TOOLS ?=
 RUFF ?= $(if $(STYLE_TOOLS),$(STYLE_TOOLS)/ruff,ruff)
@@ -202,11 +209,14 @@ test-supervisor-arm-build:
 
 test-usb-arm-build: $(USB_OBJ) core/aa_frame.o
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) tests/test_usb_accessory.cpp platform/usb_accessory.o -o tests/test-usb-accessory-arm \
-	    $(LDSHLIB)
+	    $(LDSHLIB) -lpthread
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) tests/test_usb_bridge.cpp platform/usb_bridge.o core/aa_frame.o \
 	    -o tests/test-usb-bridge-arm $(LDSHLIB) -lpthread -lrt
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) tests/test_usb_loop.cpp platform/usb_loop.o platform/usb_bridge.o \
 	    platform/usb_accessory.o platform/usb_devfs.o core/aa_frame.o -o tests/test-usb-loop-arm $(LDSHLIB) -lpthread -lrt
+
+test-media-arm-build: platform/evo_knob.o platform/vmost_client.o
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) tests/test_media_recall.cpp $^ -o tests/test-media-recall-arm $(LDSHLIB) -ldl -lpthread -lrt
 
 test-wifi-arm-build: platform/wifi_link.o
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) tests/test_wifi_link.cpp platform/wifi_link.o -o tests/test-wifi-link-arm \
