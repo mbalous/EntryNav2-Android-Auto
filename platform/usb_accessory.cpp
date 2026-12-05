@@ -120,7 +120,7 @@ std::string hexClass(int kind) {
     if (kind < 0) {
         return "?";
     }
-    char text[8];
+    char text[16];
     snprintf(text, sizeof(text), "%02x", static_cast<unsigned>(kind));
     return text;
 }
