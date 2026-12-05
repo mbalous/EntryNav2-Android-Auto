@@ -7,7 +7,8 @@ FROM ubuntu:24.04 AS bootstrap
 ADD --checksum=sha256:1598091b2dcb731e5994a7f68c2762429e24c7f9c9147695a574f1d0e945f594 \
     https://old-releases.ubuntu.com/releases/ubuntu-core/releases/quantal/release/ubuntu-core-12.10-core-amd64.tar.gz \
     /tmp/quantal.tar.gz
-RUN mkdir /quantal && tar -xzf /tmp/quantal.tar.gz -C /quantal
+# Docker provides /dev at runtime; rootless builds cannot extract device nodes.
+RUN mkdir /quantal && tar --exclude='dev/*' -xzf /tmp/quantal.tar.gz -C /quantal
 
 FROM scratch
 COPY --from=bootstrap /quantal/ /
@@ -28,6 +29,5 @@ RUN dpkg --add-architecture armhf \
  && apt-get download libssl-dev:armhf libdbus-1-dev:armhf libasound2-dev:armhf libdrm-dev:armhf \
       libwayland-dev:armhf libglib2.0-dev:armhf zlib1g-dev:armhf \
  && for d in *.deb; do dpkg -x "$d" /opt/hdr-armhf; done \
- && rm -rf /tmp/debs \
- && ls /opt/hdr-armhf/usr/include
+ && rm -rf /tmp/debs
 WORKDIR /work
