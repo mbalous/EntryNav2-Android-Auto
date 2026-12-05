@@ -4,6 +4,7 @@
 #include "usb_accessory.hpp"
 
 #include <dirent.h>
+#include <sys/stat.h>
 
 #include <cerrno>
 #include <cstdio>
@@ -56,7 +57,8 @@ bool readNumber(const std::string& path, int base, unsigned& value) {
 }
 
 bool isAccessory(unsigned vendor, unsigned product) {
-    return vendor == kGoogleVendor && (product == kAccessoryProduct || product == kAccessoryAdbProduct);
+    return vendor == kGoogleVendor &&
+           (product == kAccessoryProduct || product == kAccessoryAdbProduct || product == 0x2d04 || product == 0x2d05);
 }
 
 // The entries of the folder whose name starts with `prefix`.
@@ -87,16 +89,33 @@ bool fixedDevice(const std::string& device) {
     return got && !strncmp(text, "fixed", 5);
 }
 
-bool looksLikeAndroid(const std::string& sysfs, const std::string& port) {
+bool peripheralClass(unsigned kind) {
+    switch (kind) {
+        case 1:
+        case 3:
+        case 7:
+        case 8:
+        case 9:
+        case 0x0e:
+        case 0xe0:
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool looksLikeAndroid(const std::string& sysfs, const std::string& port, bool& peripheral) {
     const std::vector<std::string> interfaces = entries(sysfs, port + ":");
+    bool phone = false;
+    peripheral = false;
     for (size_t i = 0; i < interfaces.size(); ++i) {
         unsigned kind = 0;
-        if (readNumber(sysfs + "/" + interfaces[i] + "/bInterfaceClass", 16, kind) &&
-            (kind == kClassImage || kind == kClassVendor)) {
-            return true;
+        if (readNumber(sysfs + "/" + interfaces[i] + "/bInterfaceClass", 16, kind)) {
+            phone = phone || kind == kClassImage || kind == kClassVendor;
+            peripheral = peripheral || peripheralClass(kind);
         }
     }
-    return false;
+    return phone;
 }
 
 }  // namespace
@@ -130,19 +149,36 @@ bool readUsbDevice(const char* sysfs, const std::string& port, UsbPhone& out) {
     const std::string device = std::string(sysfs) + "/" + port;
     UsbPhone phone;
     phone.port = port;
-    if (!validUsbPort(port) || !readNumber(device + "/busnum", 10, phone.bus) ||
+    struct stat before, after;
+    if (!validUsbPort(port) || stat(device.c_str(), &before) != 0 || !readNumber(device + "/busnum", 10, phone.bus) ||
         !readNumber(device + "/devnum", 10, phone.address) || !readNumber(device + "/idVendor", 16, phone.vendor) ||
         !readNumber(device + "/idProduct", 16, phone.product)) {
         return false;
     }
     phone.accessory = isAccessory(phone.vendor, phone.product);
+    if (FILE* f = fopen((device + "/serial").c_str(), "r")) {
+        char text[256];
+        if (fgets(text, sizeof(text), f)) {
+            phone.serial.assign(text, strcspn(text, "\r\n"));
+        }
+        fclose(f);
+    }
+    readNumber(device + "/bNumInterfaces", 10, phone.interfaces);
+    if (stat(device.c_str(), &after) != 0 || before.st_ino != after.st_ino) {
+        return false;
+    }
+    phone.instance = static_cast<uint64_t>(before.st_ino);
     out = phone;
     return true;
 }
 
-void listUsbPhones(const char* sysfs, const std::string& onlyPort, std::vector<UsbPhone>& out) {
+void listUsbPhones(const char* sysfs, const std::string& onlyPort, std::vector<UsbPhone>& out,
+                   std::vector<UsbPhone>* skipped) {
     out.clear();
-    std::vector<UsbPhone> others;
+    if (skipped) {
+        skipped->clear();
+    }
+    std::vector<UsbPhone> fallback;
     const std::vector<std::string> names = entries(sysfs, onlyPort);
     for (size_t i = 0; i < names.size(); ++i) {
         // Devices only: interfaces have a ':' and root hubs are named "usbN", neither is a valid port name.
@@ -152,49 +188,75 @@ void listUsbPhones(const char* sysfs, const std::string& onlyPort, std::vector<U
             !readNumber(std::string(sysfs) + "/" + names[i] + "/bDeviceClass", 16, kind) || kind == kClassHub) {
             continue;
         }
-        if (phone.accessory) {
+        bool peripheral = false;
+        const bool phoneInterface = looksLikeAndroid(sysfs, phone.port, peripheral);
+        if (phone.vendor == kAppleVendor || fixedDevice(std::string(sysfs) + "/" + phone.port) ||
+            (phone.vendor == kGoogleVendor && (phone.product == 0x2d02 || phone.product == 0x2d03)) ||
+            (!phone.accessory && (peripheralClass(kind) || peripheral))) {
+            if (skipped) {
+                skipped->push_back(phone);
+            }
+        } else if (phone.accessory) {
+            out.insert(out.begin(), phone);
+        } else if (phoneInterface) {
             out.push_back(phone);
-        } else if (phone.vendor != kAppleVendor && !fixedDevice(std::string(sysfs) + "/" + names[i]) &&
-                   looksLikeAndroid(sysfs, names[i])) {
-            others.push_back(phone);
+        } else if (kind == 0 || kind == kClassVendor) {
+            fallback.push_back(phone);
+        } else if (skipped) {
+            skipped->push_back(phone);
         }
     }
-    out.insert(out.end(), others.begin(), others.end());
+    if (out.empty() && fallback.size() == 1) {
+        out.swap(fallback);
+    }
+    if (skipped) {
+        skipped->insert(skipped->end(), fallback.begin(), fallback.end());
+    }
 }
 
 bool readAccessoryEndpoints(const char* sysfs, const std::string& port, AccessoryEndpoints& out) {
     if (!validUsbPort(port)) {
         return false;
     }
-    // Configuration 1, interface 0: where AOA puts the accessory, before the debugging interface when there is one.
-    const std::string interface = std::string(sysfs) + "/" + port + ":1.0";
-    unsigned kind = 0, subclass = 0;
-    if (!readNumber(interface + "/bInterfaceClass", 16, kind) || kind != kClassVendor ||
-        !readNumber(interface + "/bInterfaceSubClass", 16, subclass) || subclass != 0xff) {
-        return false;
-    }
-    AccessoryEndpoints found;
-    const std::vector<std::string> names = entries(interface, "ep_");
-    for (size_t i = 0; i < names.size(); ++i) {
-        const std::string endpoint = interface + "/" + names[i];
-        unsigned address = 0, attributes = 0, packet = 0;
-        if (!readNumber(endpoint + "/bEndpointAddress", 16, address) ||
-            !readNumber(endpoint + "/bmAttributes", 16, attributes) ||
-            !readNumber(endpoint + "/wMaxPacketSize", 16, packet) || (attributes & 3) != kBulk || address > 0xff) {
+    const std::vector<std::string> interfaces = entries(sysfs, port + ":");
+    bool matched = false;
+    for (size_t i = 0; i < interfaces.size(); ++i) {
+        const std::string interface = std::string(sysfs) + "/" + interfaces[i];
+        unsigned kind = 0, subclass = 0;
+        if (!readNumber(interface + "/bInterfaceClass", 16, kind) || kind != kClassVendor ||
+            !readNumber(interface + "/bInterfaceSubClass", 16, subclass) || subclass != 0xff) {
             continue;
         }
-        if ((address & 0x80) && !found.in) {
-            found.in = static_cast<uint8_t>(address);
-        } else if (!(address & 0x80) && !found.out) {
-            found.out = static_cast<uint8_t>(address);
-            found.outPacket = packet & 0x7ff;
+        AccessoryEndpoints found;
+        if (!readNumber(interface + "/bInterfaceNumber", 16, found.interface)) {
+            continue;
         }
+        const std::vector<std::string> names = entries(interface, "ep_");
+        for (size_t i = 0; i < names.size(); ++i) {
+            const std::string endpoint = interface + "/" + names[i];
+            unsigned address = 0, attributes = 0, packet = 0;
+            if (!readNumber(endpoint + "/bEndpointAddress", 16, address) ||
+                !readNumber(endpoint + "/bmAttributes", 16, attributes) ||
+                !readNumber(endpoint + "/wMaxPacketSize", 16, packet) || (attributes & 3) != kBulk || address > 0xff) {
+                continue;
+            }
+            if ((address & 0x80) && !found.in) {
+                found.in = static_cast<uint8_t>(address);
+            } else if (!(address & 0x80) && !found.out) {
+                found.out = static_cast<uint8_t>(address);
+                found.outPacket = packet & 0x7ff;
+            }
+        }
+        if (!found.in || !found.out || !found.outPacket) {
+            continue;
+        }
+        if (matched) {
+            return false;
+        }
+        matched = true;
+        out = found;
     }
-    if (!found.in || !found.out || !found.outPacket) {
-        return false;
-    }
-    out = found;
-    return true;
+    return matched;
 }
 
 int readUsbSetting(const char* path, std::string& port) {
@@ -219,9 +281,12 @@ int readUsbSetting(const char* path, std::string& port) {
     return 1;
 }
 
-AccessorySwitch askAccessoryMode(UsbDevice& device, unsigned& protocol, int& probeResult) {
+AccessorySwitch askAccessoryMode(UsbDevice& device, unsigned& protocol, int& probeResult, int* actionResult,
+                                 bool (*cancelled)(void*), void* context) {
     uint8_t version[2] = {0, 0};
-    const int n = device.control(0xc0, kGetProtocol, 0, 0, version, sizeof(version), kRequestMs);
+    const int n = cancelled && cancelled(context)
+                      ? -ECANCELED
+                      : device.control(0xc0, kGetProtocol, 0, 0, version, sizeof(version), kRequestMs);
     probeResult = n;
     protocol = version[0] | (static_cast<unsigned>(version[1]) << 8);
     if (n == -EPIPE || (n == static_cast<int>(sizeof(version)) && protocol < 1)) {
@@ -233,13 +298,25 @@ AccessorySwitch askAccessoryMode(UsbDevice& device, unsigned& protocol, int& pro
     for (unsigned i = 0; i < sizeof(kIdentity) / sizeof(kIdentity[0]); ++i) {
         // The string with its ending zero, as the protocol asks.
         std::vector<uint8_t> text(kIdentity[i], kIdentity[i] + strlen(kIdentity[i]) + 1);
-        if (device.control(0x40, kSendString, 0, static_cast<uint16_t>(i), &text[0], static_cast<uint16_t>(text.size()),
-                           kRequestMs) != static_cast<int>(text.size())) {
+        const int sent = cancelled && cancelled(context)
+                             ? -ECANCELED
+                             : device.control(0x40, kSendString, 0, static_cast<uint16_t>(i), &text[0],
+                                              static_cast<uint16_t>(text.size()), kRequestMs);
+        if (sent != static_cast<int>(text.size())) {
+            if (actionResult) {
+                *actionResult = sent;
+            }
             return kSwitchFailed;
         }
     }
+    if (cancelled && cancelled(context)) {
+        return kSwitchFailed;
+    }
     // The phone may leave the bus before it acknowledges: only its return as an accessory tells that it worked.
-    device.control(0x40, kStart, 0, 0, nullptr, 0, kRequestMs);
+    const int started = device.control(0x40, kStart, 0, 0, nullptr, 0, kRequestMs);
+    if (actionResult) {
+        *actionResult = started;
+    }
     return kSwitchAsked;
 }
 

@@ -106,7 +106,8 @@ public:
     unsigned lostSessions() override;
 
     // ---- UsbHost (stopRequested and projectionBusy are shared) ----
-    void usbPhoneReady(int fd) override;
+    void usbPhoneReady(int fd, unsigned openingMinor) override;
+    UsbHost::End usbSessionEnd() override;
 
     // ---- components, wired by main() ----
     EvoKnob* knob;  // phone keys during a call; set by main() before the control thread starts
@@ -154,7 +155,7 @@ public:
 
 private:
     // A phone connection, from the TCP listener or the USB loop: the video is made ready and the session starts.
-    void startProjection(int fd, bool overUsb);
+    void startProjection(int fd, bool overUsb, unsigned openingMinor = 0);
     // True when the access point's beacon was just rebuilt because a station is on 802.11n: this connection is refused.
     bool phoneMustRejoin();
 

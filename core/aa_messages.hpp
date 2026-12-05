@@ -25,6 +25,7 @@ namespace message {
 
 // Control channel.
 Message versionRequest();
+Message versionRequest(uint16_t major, uint16_t minor);
 Message tlsHandshake(const std::vector<uint8_t>& records);
 Message authComplete();
 Message discoveryResponse(const std::vector<uint8_t>& description);

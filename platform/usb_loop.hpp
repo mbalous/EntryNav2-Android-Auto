@@ -14,12 +14,14 @@ namespace evo {
 // What the loop asks of the service, from the loop's own thread.
 class UsbHost {
 public:
+    enum class End { Unreported, Idle, Stale, Stop, Lower12, Lower16 };
     virtual bool stopRequested() = 0;
     virtual uint32_t nowMs();
     // A phone connection is being prepared or its Android Auto session runs: no new phone meanwhile.
     virtual bool projectionBusy() = 0;
-    // A phone is ready: the socket carries its Android Auto bytes, as a TCP connection does. The host owns it.
-    virtual void usbPhoneReady(int fd) = 0;
+    // Transport opened, not projection ready. The host owns the sequenced-packet socket.
+    virtual void usbPhoneReady(int fd, unsigned openingMinor) = 0;
+    virtual End usbSessionEnd() { return End::Unreported; }
 
 protected:
     ~UsbHost() {}
@@ -30,22 +32,11 @@ struct UsbLoopSetup {
     const char* sysfs;                                   // where the kernel lists the devices
     UsbDevice* (*open)(unsigned bus, unsigned address);  // openUsbDevice; the tests have their own
     unsigned turnMs;                                     // between two looks at the bus
-    unsigned afterResetMs;                               // a reset phone leaves the bus and comes back: not looked at
-    unsigned returnMs;  // how long a phone asked to switch is watched closely for its return as an accessory
-    UsbLoopSetup()
-        : sysfs("/sys/bus/usb/devices"), open(openUsbDevice), turnMs(500), afterResetMs(2000), returnMs(5000) {}
+    unsigned returnMs;                                   // observation deadline after START or reset
+    UsbLoopSetup() : sysfs("/sys/bus/usb/devices"), open(openUsbDevice), turnMs(500), returnMs(5000) {}
 };
 
-// Runs until a stop is requested.
-//
-// A phone in its normal mode is asked to become an accessory (askAccessoryMode); it comes back on the same port and
-// its interface 0 is claimed at once, before the car's own USB service looks at it. An interface another program
-// holds is never taken from it. An accessory this loop cannot use (left by an earlier session, made by the car for
-// itself, or held by another program) is no use to the phone either: the phone alone is reset, which is what
-// unplugging it does, and it is
-// asked again. A phone that says nothing may be showing a question to its owner: it is tried again as it is, without
-// a reset. After 3 resets with no session that held, the phone is left alone until it is plugged in again; so is a
-// phone that took the switch request 5 times without ever coming back as an accessory.
+// One owner from discovery to transport teardown. Stop never resets the device.
 void runUsbLoop(const UsbLoopSetup& setup, UsbHost& host);
 
 }  // namespace evo

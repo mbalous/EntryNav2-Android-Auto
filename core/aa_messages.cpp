@@ -74,9 +74,13 @@ uint32_t bodyField(const Message& message, uint32_t number) {
 namespace message {
 
 Message versionRequest() {
+    return versionRequest(kVersionMajor, kVersionMinor);
+}
+
+Message versionRequest(uint16_t major, uint16_t minor) {
     Message m = withId(msg::kVersionRequest);
-    appendBigEndian(m, kVersionMajor, 2);
-    appendBigEndian(m, kVersionMinor, 2);
+    appendBigEndian(m, major, 2);
+    appendBigEndian(m, minor, 2);
     appendBigEndian(m, 0, 2);  // status
     return m;
 }
