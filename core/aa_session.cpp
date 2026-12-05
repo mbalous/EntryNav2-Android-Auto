@@ -46,6 +46,8 @@ const unsigned kMicrophoneLogEvery = 250;
 // fails its check breaks TLS at once (TlsClient::broken): the session ends at that frame.
 const unsigned kUnreadableLimit = 16;
 const int kTouchMove = 2;
+const uint64_t kAudioAckTimeoutUs = 1000000;
+const uint64_t kAudioProgressPollUs = 20000;
 
 uint64_t monotonicUs() {
     timespec now;
@@ -82,6 +84,7 @@ AASession::AASession(Clock clock, void* clockData)
       codedModel_(nullptr),
       longestSilenceMs_(0),
       goodbye_(false),
+      audioFailed_(false),
       lastReceivedMs_(0),
       connectedMs_(0),
       givenUp_(false),
@@ -97,7 +100,9 @@ AASession::AASession(Clock clock, void* clockData)
     pthread_mutex_init(&lifecycleLock_, nullptr);
     pthread_mutex_init(&socketLock_, nullptr);
     memset(mediaSessions_, 0, sizeof(mediaSessions_));
-    audioMessages_[0] = audioMessages_[1] = 0;
+    memset(audioMessages_, 0, sizeof(audioMessages_));
+    memset(audioActive_, 0, sizeof(audioActive_));
+    memset(audioConfig_, 0, sizeof(audioConfig_));
     resetCounters();
 }
 
@@ -135,6 +140,21 @@ void AASession::setMicRequestCallback(MicRequestCallback cb, void* user_data) {
 void AASession::setNavStatusCallback(NavStatusCallback cb, void* user_data) {
     navigation_.fn = cb;
     navigation_.user = user_data;
+}
+
+bool AASession::setAudioCallbacks(AudioDataCallback data, AudioStreamCallback stream, AudioProgressCallback progress,
+                                  void* user_data) {
+    if ((data == nullptr) != (stream == nullptr) || (data == nullptr) != (progress == nullptr)) {
+        fprintf(stderr, "[AASession] direct audio needs data, stream and progress callbacks\n");
+        return false;
+    }
+    audioData_.fn = data;
+    audioData_.user = user_data;
+    audioStream_.fn = stream;
+    audioStream_.user = user_data;
+    audioProgress_.fn = progress;
+    audioProgress_.user = user_data;
+    return true;
 }
 
 void AASession::postTouchEvent(const TouchEventOut& ev) {
@@ -212,6 +232,8 @@ void AASession::resetCounters() {
     keysLogged_ = movesLogged_ = navigationLogged_ = pings_ = pingsAsked_ = pingAnswers_ = 0;
     playbackState_ = kNoField;
     memset(framesSeen_, 0, sizeof(framesSeen_));
+    memset(audioAckTimeouts_, 0, sizeof(audioAckTimeouts_));
+    memset(audioAckOverflows_, 0, sizeof(audioAckOverflows_));
     plainAfterTls_ = refusedBeforeTls_ = plainKindCount_ = 0;
     plainKindsFull_ = false;
 }
@@ -255,7 +277,10 @@ bool AASession::start(int client_fd) {
     microphoneChunks_ = 0;
     mediaMessages_ = 0;
     memset(mediaSessions_, 0, sizeof(mediaSessions_));
-    audioMessages_[0] = audioMessages_[1] = 0;
+    memset(audioMessages_, 0, sizeof(audioMessages_));
+    for (unsigned i = 0; i < 3; ++i) {
+        audioAcks_[i].clear();
+    }
     lastReceivedMs_ = 0;  // the previous thread is joined
     givenUp_ = false;
     versionTaken_ = false;
@@ -265,6 +290,7 @@ bool AASession::start(int client_fd) {
     txFrame_.clear();
     longestSilenceMs_.store(0);
     goodbye_.store(false);  // after the ended callback of a session replaced above
+    audioFailed_.store(false);
     resetCounters();
     setRunning(true);
     if (pthread_create(&thread_, nullptr, &AASession::threadMain, this) != 0) {
@@ -336,6 +362,12 @@ void AASession::run() {
 
 void AASession::finish() {
     inbox_.stopLocation();
+    for (unsigned i = 0; i < 3; ++i) {
+        audioAcks_[i].clear();
+    }
+    stopAudio(channel::kGuidanceAudio);
+    stopAudio(channel::kMediaAudio);
+    stopAudio(channel::kSystemAudio);
     // This thread alone closes the socket, whether the session ended by itself or stop() asked; the ended callback
     // runs only in the first case.
     const bool endedByItself = clearRunning();
@@ -355,6 +387,11 @@ bool AASession::receiveExactly(uint8_t* to, size_t size) {
     const int wakeFd = inbox_.wakeFd();
     // The car input and our pings are sent from this loop: a send that fails there ends it too.
     while (got < size && running() && !sendBroken_) {
+        const uint64_t nowUs = monotonicUs();
+        sendDueAudioAcks(nowUs);
+        if (sendBroken_) {
+            return false;
+        }
         // Checked at every turn, data or not: bytes that trickle in keep the silence from ever counting.
         if (!tls_.established() && nowMs() - connectedMs_ >= kTlsDeadlineMs) {
             printf("[AASession] TLS still not established %u s after the connection: session ends.\n",
@@ -392,7 +429,8 @@ bool AASession::receiveExactly(uint8_t* to, size_t size) {
             fds[1].revents = 0;
             nfds = 2;
         }
-        const int ready = poll(fds, nfds, 1000);
+        const uint64_t delayUs = audioAckWaitUs(nowUs);
+        const int ready = poll(fds, nfds, static_cast<int>((delayUs + 999) / 1000));
         if (ready < 0) {
             if (errno == EINTR) {
                 continue;
@@ -444,6 +482,76 @@ bool AASession::receiveExactly(uint8_t* to, size_t size) {
         }
     }
     return got == size;
+}
+
+void AASession::deferAudioAck(uint8_t channel, uint32_t session, uint64_t marker) {
+    const unsigned index = channel::audioIndex(channel);
+    std::deque<AudioAck>& queue = audioAcks_[index];
+    if (queue.size() >= kMaxUnacked) {
+        const unsigned count = ++audioAckOverflows_[index];
+        if (count <= 3 || count % 100 == 0) {
+            fprintf(stderr, "[AASession] audio ACK queue full on channel %u (%u times); releasing oldest\n", channel,
+                    count);
+        }
+        sendSealed(channel, message::mediaAck(queue.front().session));
+        queue.pop_front();
+    }
+    const AudioAck ack = {session, marker, monotonicUs() + kAudioAckTimeoutUs};
+    queue.push_back(ack);
+}
+
+void AASession::sendDueAudioAcks(uint64_t nowUs) {
+    for (unsigned index = 0; index < 3; ++index) {
+        std::deque<AudioAck>& queue = audioAcks_[index];
+        const uint8_t channel = channel::audioChannel(index);
+        if (queue.empty()) {
+            continue;
+        }
+        const uint64_t progress = audioProgress_.fn(channel, audioProgress_.user);
+        while (!queue.empty() && (queue.front().marker <= progress || queue.front().deadlineUs <= nowUs)) {
+            if (queue.front().marker > progress) {
+                const unsigned count = ++audioAckTimeouts_[index];
+                if (count <= 3 || count % 100 == 0) {
+                    fprintf(stderr, "[AASession] audio ACK timed out on channel %u (%u times)\n", channel, count);
+                }
+            }
+            const uint32_t session = queue.front().session;
+            queue.pop_front();
+            if (!sendSealed(channel, message::mediaAck(session))) {
+                return;
+            }
+        }
+    }
+}
+
+void AASession::flushAudioAcks(uint8_t channel) {
+    const unsigned index = channel::audioIndex(channel);
+    std::deque<AudioAck>& queue = audioAcks_[index];
+    while (!queue.empty()) {
+        const uint32_t session = queue.front().session;
+        queue.pop_front();
+        if (running() && !sendSealed(channel, message::mediaAck(session))) {
+            queue.clear();
+            break;
+        }
+    }
+}
+
+uint64_t AASession::audioAckWaitUs(uint64_t nowUs) const {
+    uint64_t delay = 1000000;
+    for (unsigned index = 0; index < 3; ++index) {
+        if (!audioAcks_[index].empty()) {
+            const uint64_t deadline = audioAcks_[index].front().deadlineUs;
+            uint64_t left = deadline > nowUs ? deadline - nowUs : 0;
+            if (left > kAudioProgressPollUs) {
+                left = kAudioProgressPollUs;
+            }
+            if (left < delay) {
+                delay = left;
+            }
+        }
+    }
+    return delay;
 }
 
 // A frame that did not go out whole breaks the stream for good: the phone reads the next frame as the rest of this one,

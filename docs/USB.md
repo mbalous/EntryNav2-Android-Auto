@@ -4,8 +4,32 @@
 faire d'Android Auto sans fil, ou quand le Wi-Fi de la voiture rame. L'état des essais est dans le
 [journal des versions](../CHANGELOG.md).
 
-Avec le câble, l'image, les commandes, le micro, le GPS et le guidage passent par l'USB. **Le son reste sur le
-Bluetooth de la voiture**, comme en sans fil : le téléphone doit donc rester appairé à la voiture.
+Avec le câble, l'image, les commandes, le micro, le GPS et le son Android Auto passent par l'USB. La musique et les
+sons système utilisent la sortie ALSA `entertainment` et la route `0x315` ; le guidage utilise `carplay_alt` et
+`0x31a`. Le service bascule entre ces routes : la musique et le guidage ne sont pas encore joués simultanément.
+Ces paires ont été rapportées audibles sur un autre EntryNav2 (BMW X1 F48,
+[Jiraiya43/EntryNav2-Android-Auto#143](https://github.com/Jiraiya43/EntryNav2-Android-Auto/pull/143)), pas sur toutes
+les variantes. Elles ne sont pas les identifiants `0x1d0` et A2I d'un NBT EVO QNX.
+Le service essaie actuellement ce profil sans reconnaître la version de l'unité : sa compatibilité avec une autre
+variante n'est pas établie.
+
+Les acquittements audio suivent les échantillons retirés des files bornées, y compris ceux abandonnés lors d'un
+dépassement ou d'une interruption ; ils ne prouvent pas que le son est sorti des haut-parleurs. Un acquittement bloqué
+est libéré après une seconde. Les sous-alimentations ALSA et les acquittements forcés sont signalés dans le journal.
+
+**Le son direct et ces routes n'ont pas encore été vérifiés sur cette voiture.** Il n'y a pas de repli automatique
+vers Bluetooth : si le son direct ne peut pas démarrer ou échoue, la session USB est refusée ou interrompue ; arrêter
+et redémarrer le service pour réessayer. Si la libération d'une route ne peut pas être confirmée, une nouvelle session
+est refusée plutôt que de risquer un conflit avec le son de la voiture. Les appels restent gérés par le Bluetooth
+mains libres de la voiture ; le sans-fil garde son comportement Bluetooth actuel.
+
+`evo-check --context` relève notamment la version du système. Examiner `/etc/asound.conf` pour les noms des PCM et
+les messages `[AudioRoute]` et `[AudioOutput]` dans le journal du service. Ni une route accordée ni un PCM ouvert ne
+prouvent que le son est audible. Retirer les informations réseau avant de partager la sortie du diagnostic.
+
+Avant utilisation en route, vérifier voiture à l'arrêt : musique et volume, guidage pendant la radio et la musique,
+Assistant et micro, appels mains libres et reprise, changement de source, puis arrêt et débranchement. Vérifier aussi
+que l'écran Android Auto reste affiché après l'Assistant. Les essais PC et la compilation ne prouvent aucun de ces points.
 
 ## Choisir le câble ou le sans-fil
 
@@ -70,5 +94,5 @@ case du menu retire le fichier, nom de prise compris : il est à réécrire ensu
 |---|---|
 | Rien ne se passe au branchement | Câble de données et non de charge seule. Sur le téléphone, choisir « Transfert de fichiers » dans la notification USB, puis rebrancher. |
 | Le téléphone affiche Android Auto mais pas l'iDrive | Débrancher, attendre 10 secondes, rebrancher. |
-| Pas de son | Le son passe par le Bluetooth : vérifier que le téléphone est connecté à la voiture. |
+| Pas de son | Relever la version du système, la configuration ALSA et la table des routes ; une sortie ouverte ou une route acceptée ne prouve pas qu'elle atteint les haut-parleurs. Redémarrer le service après une erreur. |
 | Toujours rien | Activer les journaux ([maintenance](MAINTENANCE.md)), reproduire, et joindre le journal du service à un ticket : les lignes `[UsbLoop]` et `[UsbBridge]` disent ce qui a été vu sur les prises. |

@@ -262,6 +262,58 @@ void onMic(bool open, void*) {
 void onNav(uint16_t id, const uint8_t* body, size_t len, void*) {
     event(format("nav %04x ", id) + (len ? hex(body, len) : std::string("-")));
 }
+struct FakeAudio {
+    pthread_mutex_t mutex;
+    uint64_t submitted[3], released[3];
+    uint32_t configs[3];
+    bool automatic;
+
+    FakeAudio() : submitted{}, released{}, configs{}, automatic(true) { pthread_mutex_init(&mutex, nullptr); }
+    ~FakeAudio() { pthread_mutex_destroy(&mutex); }
+    void hold() {
+        pthread_mutex_lock(&mutex);
+        automatic = false;
+        pthread_mutex_unlock(&mutex);
+    }
+    void release(unsigned index, uint64_t frames) {
+        pthread_mutex_lock(&mutex);
+        released[index] += frames;
+        pthread_mutex_unlock(&mutex);
+    }
+};
+
+unsigned audioIndex(uint8_t channel) {
+    return channel == 9 ? 1 : channel == 16 ? 2 : 0;
+}
+
+uint64_t onAudioData(uint8_t channel, uint32_t session, const uint8_t* pcm, size_t len, void* user) {
+    event(format("audio data ch=%u session=%u ", channel, session) + hex(pcm, len));
+    FakeAudio& audio = *static_cast<FakeAudio*>(user);
+    const unsigned index = audioIndex(channel);
+    pthread_mutex_lock(&audio.mutex);
+    const uint64_t frames = index == 1 ? len / 4 : index == 0 && audio.configs[index] == 1 ? len / 2 : (len / 2) * 3;
+    audio.submitted[index] += frames;
+    const uint64_t marker = audio.submitted[index];
+    if (audio.automatic) {
+        audio.released[index] = marker;
+    }
+    pthread_mutex_unlock(&audio.mutex);
+    return marker;
+}
+void onAudioStream(uint8_t channel, uint32_t session, uint32_t config, bool started, void* user) {
+    FakeAudio& audio = *static_cast<FakeAudio*>(user);
+    pthread_mutex_lock(&audio.mutex);
+    audio.configs[audioIndex(channel)] = config;
+    pthread_mutex_unlock(&audio.mutex);
+    event(format("audio stream ch=%u session=%u config=%u start=%d", channel, session, config, started ? 1 : 0));
+}
+uint64_t onAudioProgress(uint8_t channel, void* user) {
+    FakeAudio& audio = *static_cast<FakeAudio*>(user);
+    pthread_mutex_lock(&audio.mutex);
+    const uint64_t progress = audio.released[audioIndex(channel)];
+    pthread_mutex_unlock(&audio.mutex);
+    return progress;
+}
 
 // The golden was recorded on an M340i of 2019: the model and year come from a vehicle file, as on that car.
 char g_vehicleFile[96];
@@ -487,6 +539,20 @@ public:
         }
     }
     void setQuiet(bool quiet) { quiet_ = quiet; }
+    // Collect asynchronous replies without sending a frame that could advance the session loop.
+    void drainFor(int ms) {
+        const long long until = monotonicMs() + ms;
+        uint8_t channel = 0, flags = 0;
+        Bytes message;
+        while (!lost_) {
+            const long long left = until - monotonicMs();
+            pollfd pfd = {fd_, POLLIN, 0};
+            if (left <= 0 || poll(&pfd, 1, static_cast<int>(left)) <= 0 || receive(channel, flags, message) <= 0) {
+                break;
+            }
+        }
+    }
+
     bool headUnitPing(bool answer) {
         uint8_t channel = 0, flags = 0;
         Bytes message;
@@ -603,8 +669,10 @@ struct TestClock {
 // One session on a fresh socketpair, the phone end for the test.
 struct Link {
     aa::AASession session;
+    FakeAudio audio;
     int phoneFd;
-    explicit Link(bool touch = true, TestClock* clock = nullptr)
+    Link(bool touch, TestClock* clock) : Link(touch, false, clock) {}
+    explicit Link(bool touch = true, bool directAudio = false, TestClock* clock = nullptr)
         : session(clock ? TestClock::now : nullptr, clock), phoneFd(-1) {
         int fds[2];
         if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0) {
@@ -612,6 +680,10 @@ struct Link {
             exit(1);
         }
         watch(session, touch);
+        if (directAudio && !session.setAudioCallbacks(onAudioData, onAudioStream, onAudioProgress, &audio)) {
+            fprintf(stderr, "FAIL audio callbacks\n");
+            exit(1);
+        }
         phoneFd = fds[1];
         if (!session.start(fds[0])) {
             fprintf(stderr, "FAIL session start\n");
@@ -1129,6 +1201,146 @@ std::string audioFocusProtobuf() {
     phone.leave();
     if (!waitEnded(link.session)) {
         return "session did not end cleanly";
+    }
+    return std::string();
+}
+
+std::string directAudioSession() {
+    std::vector<std::string> log;
+    Link link(true, true);
+    Phone phone(link.phoneFd, log);
+    phone.handshake();
+    phone.discover();
+    takeEvents();
+    phone.send(8, kSealed, bytes({0x80, 0x01, 0x08, 0x07, 0x10, 0x01}));
+    phone.send(8, kSealed, bytes({0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, 3, 0x11, 0x22}));
+    phone.send(8, kSealed, bytes({0x80, 0x01, 0x08, 0x09}));
+    phone.send(9, kSealed, bytes({0x80, 0x01, 0x08, 0x0b}));
+    phone.send(9, kSealed, bytes({0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, 4, 1, 2, 3, 4}));
+    phone.send(9, kSealed, bytes({0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, 5, 1, 2, 3}));
+    phone.send(16, kSealed, bytes({0x80, 0x01, 0x08, 0x0c}));
+    phone.send(16, kSealed, bytes({0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, 7, 0x33, 0x44}));
+    phone.send(16, kSealed, bytes({0x80, 0x02}));
+    phone.send(8, kSealed, bytes({0x80, 0x02}));
+    phone.send(8, kSealed, bytes({0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, 6, 1, 2}));
+    phone.settle();
+    phone.drainFor(30);
+    const std::vector<std::string> events = takeEvents();
+    const std::vector<std::string> expected = {
+        "audio stream ch=8 session=7 config=1 start=1",   "audio data ch=8 session=7 1122",
+        "audio stream ch=8 session=7 config=1 start=0",   "audio stream ch=8 session=9 config=0 start=1",
+        "audio stream ch=9 session=11 config=0 start=1",  "audio data ch=9 session=11 01020304",
+        "audio stream ch=16 session=12 config=0 start=1", "audio data ch=16 session=12 3344",
+        "audio stream ch=16 session=12 config=0 start=0", "audio stream ch=8 session=9 config=0 start=0",
+    };
+    if (events != expected) {
+        return "unexpected audio start/data/stop callbacks";
+    }
+    if (std::find(log.begin(), log.end(), "hu ch=9 fl=0b 8004 080b1001") == log.end()) {
+        return "media ack did not retain the stream session id";
+    }
+    if (std::count(log.begin(), log.end(), "hu ch=16 fl=0b 8004 080c1001") != 1) {
+        return "system audio ack did not retain its stream session id";
+    }
+    phone.leave();
+    if (!waitEnded(link.session)) {
+        return "session did not end";
+    }
+    link.session.stop();
+    const std::vector<std::string> endEvents = takeEvents();
+    if (std::find(endEvents.begin(), endEvents.end(), "audio stream ch=9 session=11 config=0 start=0") ==
+        endEvents.end()) {
+        return "active audio was not stopped on disconnect";
+    }
+    return std::string();
+}
+
+std::string pacedAudioAcks() {
+    std::vector<std::string> log;
+    Link link(true, true);
+    Phone phone(link.phoneFd, log);
+    phone.handshake();
+    phone.discover();
+    link.audio.hold();
+    phone.send(9, kSealed, bytes({0x80, 0x01, 0x08, 0x05}));
+    Bytes pcm(57600, 0);  // 300 ms of stereo 48 kHz S16LE
+    phone.send(9, kSealed, bytes({0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, 1}) + pcm);
+    phone.send(9, kSealed, bytes({0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, 2}) + pcm);
+    phone.settle();
+    const std::string ack = "hu ch=9 fl=0b 8004 08051001";
+    phone.drainFor(350);
+    if (std::count(log.begin(), log.end(), ack) != 0) {
+        return "music was acknowledged without queue progress";
+    }
+    link.audio.release(1, 7200);
+    phone.drainFor(100);
+    if (std::count(log.begin(), log.end(), ack) != 0) {
+        return "partial queue progress acknowledged an incomplete packet";
+    }
+    link.audio.release(1, 7200);
+    phone.drainFor(100);
+    if (std::count(log.begin(), log.end(), ack) != 1) {
+        return "queue progress did not release exactly one music ack";
+    }
+    phone.send(9, kSealed, bytes({0x80, 0x02}));
+    phone.settle();
+    if (std::count(log.begin(), log.end(), ack) != 2) {
+        return "STOP did not flush the pending ack with its original session id";
+    }
+    phone.send(9, kSealed, bytes({0x80, 0x01, 0x08, 0x06}));
+    phone.send(9, kSealed, bytes({0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, 3}) + pcm);
+    phone.settle();
+    link.audio.release(1, 14400);  // progress from the stopped stream must not acknowledge the new stream
+    phone.drainFor(100);
+    const std::string nextAck = "hu ch=9 fl=0b 8004 08061001";
+    if (std::count(log.begin(), log.end(), nextAck) != 0) {
+        return "stale queue progress acknowledged a new stream";
+    }
+    phone.drainFor(1100);
+    if (std::count(log.begin(), log.end(), nextAck) != 1) {
+        return "stalled audio ack did not time out exactly once";
+    }
+    link.audio.release(1, 14400);
+    phone.drainFor(100);
+    if (std::count(log.begin(), log.end(), nextAck) != 1) {
+        return "late queue progress duplicated an ack";
+    }
+    phone.leave();
+    if (!waitEnded(link.session)) {
+        return "session did not end";
+    }
+    return std::string();
+}
+
+std::string invalidAudioStart() {
+    const Bytes invalid[] = {
+        bytes({0x80, 0x01, 0x08, 0x01, 0x10, 0x02}),  // unknown speech configuration
+        bytes({0x80, 0x01, 0x08, 0x01, 0x10, 0x80}),  // truncated protobuf
+        bytes({0x80, 0x01, 0x08, 0x01, 0x12, 0x00}),  // configuration has wrong wire type
+        bytes({0x80, 0x01, 0x08, 0x01, 0x10, 0x01}),  // system only offers configuration 0
+    };
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        std::vector<std::string> log;
+        Link link(true, true);
+        Phone phone(link.phoneFd, log);
+        phone.handshake();
+        phone.discover();
+        takeEvents();
+        phone.send(i == 3 ? 16 : 8, kSealed, invalid[i]);
+        phone.untilClosed();
+        if (!waitEnded(link.session)) {
+            return "invalid START did not end session";
+        }
+        if (!link.session.audioFailed()) {
+            return "invalid START did not report an audio failure";
+        }
+        link.session.stop();
+        const std::vector<std::string> events = takeEvents();
+        for (size_t j = 0; j < events.size(); ++j) {
+            if (events[j].find("audio ") == 0) {
+                return "invalid START reached the playback callback";
+            }
+        }
     }
     return std::string();
 }
@@ -1846,6 +2058,12 @@ int main(int argc, char** argv) {
     }
     const std::string audioFocus = writing ? std::string() : audioFocusProtobuf();
     takeEvents();
+    const std::string directAudio = writing ? std::string() : directAudioSession();
+    takeEvents();
+    const std::string pacedAudio = writing ? std::string() : pacedAudioAcks();
+    takeEvents();
+    const std::string invalidAudio = writing ? std::string() : invalidAudioStart();
+    takeEvents();
     const std::string quiet = writing ? std::string() : quietPhone();
     takeEvents();
     const std::string broken = writing ? std::string() : brokenStream();
@@ -1906,6 +2124,21 @@ int main(int argc, char** argv) {
         return 1;
     }
     puts("PASS session, audio focus protobuf: decodes field 1 across field order and varint width");
+    if (!directAudio.empty()) {
+        printf("FAIL session, direct audio: %s\n", directAudio.c_str());
+        return 1;
+    }
+    puts("PASS session, direct audio: stream lifecycle, PCM, acks and disconnect");
+    if (!pacedAudio.empty()) {
+        printf("FAIL session, paced audio: %s\n", pacedAudio.c_str());
+        return 1;
+    }
+    puts("PASS session, paced audio: time-based acks and STOP flush");
+    if (!invalidAudio.empty()) {
+        printf("FAIL session, invalid audio start: %s\n", invalidAudio.c_str());
+        return 1;
+    }
+    puts("PASS session, invalid audio start: unsupported or malformed stream ends safely");
     if (!quiet.empty()) {
         printf("FAIL session, quiet phone: %s\n", quiet.c_str());
         return 1;

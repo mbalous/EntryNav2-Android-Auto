@@ -41,6 +41,10 @@ ServiceApp::ServiceApp(uint16_t p, bool v, std::atomic<int>* quit)
       wppReply(false),
       wppAccepted(false),
       projectionOverUsb(false),
+      directAudio(false),
+      audioBlocked(false),
+      audioRouteUsed(false),
+      audioCleanupRequested(false),
       lostWireless(0),
       htRebuilds(0),
       quit_(quit) {
@@ -55,6 +59,7 @@ ServiceApp::~ServiceApp() {
     mic.stop();
     kombi.stop();
     session.stop();
+    audioPlayer.stop();
     video.stop();
     bt.stop();
     pthread_mutex_destroy(&mu);
@@ -146,6 +151,22 @@ unsigned ServiceApp::lostSessions() {
 
 ServiceApp::Turn ServiceApp::turn(bool service) {
     Turn t;
+    if (audioPlayer.failure() && pthread_mutex_trylock(&connectMu) == 0) {
+        pthread_mutex_lock(&mu);
+        const bool failed = directAudio && session.isActive();
+        if (failed) {
+            directAudio = false;
+            audioBlocked = true;
+        }
+        pthread_mutex_unlock(&mu);
+        if (failed) {
+            ELOG("ServiceApp", "USB direct audio failed (%d); stopping session, restart service to retry",
+                 audioPlayer.failure());
+            audioRoute.request(0);
+            session.requestDisconnect();
+        }
+        pthread_mutex_unlock(&connectMu);
+    }
     pthread_mutex_lock(&mu);
     t.failed = wirelessDone;
     t.active = session.isActive();
@@ -412,6 +433,7 @@ void ServiceApp::command(const ControlCommand& c, void* user) {
         a->parkAssist = owns;
     } else if (c.verb == "call") {  // iDrive app (CDS communication.callStatus): phone keys go to iDrive's call screen
         a->inCall = c.arg != 0;
+        a->audioPlayer.setCall(a->inCall);
         a->volume.call(a->inCall);  // during a call the pill shows the call's volume (volume_state.hpp)
         if (a->knob) {
             a->knob->setPhoneToIdrive(c.arg != 0);
@@ -479,10 +501,17 @@ void ServiceApp::ended(void* user) {
     ServiceApp* a = static_cast<ServiceApp*>(user);
     // No stop()/join here: this callback runs on the AA session thread.
     a->mic.request(false);
+    a->audioPlayer.endSession();
     a->kombi.onSessionEnded();
     a->kombiMost.onSessionEnded();
     const bool goodbye = a->session.phoneSaidGoodbye();
     pthread_mutex_lock(&a->mu);
+    const bool audioFailed =
+        a->projectionOverUsb && a->directAudio && (a->session.audioFailed() || a->audioPlayer.failure() != 0);
+    if (audioFailed) {
+        a->audioBlocked = true;
+    }
+    a->directAudio = false;
     a->focus = false;
     a->asking = false;
     a->mediaPress.cancel();
@@ -492,6 +521,10 @@ void ServiceApp::ended(void* user) {
         ++a->lostWireless;
     }
     pthread_mutex_unlock(&a->mu);
+    if (audioFailed) {
+        a->audioRoute.request(0);
+        ELOG("ServiceApp", "USB direct audio failed; restart the service to retry");
+    }
     a->server.notifySessionEnded();
     ELOG("ServiceApp", "session ended%s", goodbye ? " (the phone said goodbye)" : lost ? " (lost)" : "");
 }
@@ -513,9 +546,12 @@ void ServiceApp::startProjection(int fd, bool overUsb) {
         return;
     }
     pthread_mutex_lock(&a->mu);
-    bool ready = a->ready;
+    bool ready = a->ready && (!overUsb || !a->audioBlocked);
     pthread_mutex_unlock(&a->mu);
     if (!ready) {
+        if (overUsb) {
+            ELOG("ServiceApp", "USB session refused: service not ready or direct audio is blocked");
+        }
         close(fd);
         a->server.notifySessionEnded();
         pthread_mutex_unlock(&a->connectMu);
@@ -530,6 +566,32 @@ void ServiceApp::startProjection(int fd, bool overUsb) {
     pthread_mutex_unlock(&a->mu);
     ELOG("ServiceApp", "phone %s connection received; preparing the video and the AA session", overUsb ? "USB" : "TCP");
     a->session.stop();  // join callbacks before destroying/reinitializing video buffers
+    a->audioPlayer.stop();
+    a->session.setAudioCallbacks(nullptr, nullptr, nullptr);
+    if (a->audioRouteUsed) {
+        if (!a->audioCleanupRequested) {
+            a->audioRoute.enable(false);
+            a->audioCleanupRequested = true;
+        }
+        for (unsigned waited = 0; !a->audioRoute.quiescent() && waited < 12000 && !a->stopRequested(); waited += 50) {
+            usleep(50000);
+        }
+        if (a->stopRequested() || !a->audioRoute.quiescent()) {
+            if (!a->audioRoute.quiescent()) {
+                ELOG("ServiceApp", "audio route cleanup unconfirmed; refusing to start a new session");
+            }
+            close(fd);
+            a->server.notifySessionEnded();
+            pthread_mutex_lock(&a->mu);
+            a->tcpPreparing = false;
+            pthread_mutex_unlock(&a->mu);
+            pthread_mutex_unlock(&a->connectMu);
+            return;
+        }
+        a->audioRouteUsed = false;
+        a->audioCleanupRequested = false;
+        a->audioRoute.enable(overUsb);
+    }
     if (!overUsb && a->phoneMustRejoin()) {
         close(fd);
         a->server.notifySessionEnded();
@@ -565,6 +627,42 @@ void ServiceApp::startProjection(int fd, bool overUsb) {
     if (aside) {
         ELOG("ServiceApp", "Android Auto starts aside: the iDrive app shows it once iDrive is on its page");
     }
+    bool direct = false;
+    const uint32_t preflightStart = monoMs();
+    // Let the vMOST worker finish its query, with a bounded allowance for dispatch.
+    while (overUsb && !a->audioRoute.ready() && !a->audioRoute.failure() && !a->stopRequested() &&
+           monoMs() - preflightStart < AudioRoute::kReplyTimeoutMs + 1000) {
+        usleep(50000);
+    }
+    const bool stopping = overUsb && a->stopRequested();
+    if (overUsb && !stopping && a->audioRoute.ready() && !a->audioRoute.failure()) {
+        direct = a->audioPlayer.startRouted(a->audioRoute, "entertainment", "carplay_alt");
+        if (direct) {
+            a->audioRouteUsed = true;
+            a->session.setAudioCallbacks(AudioPlayer::data, AudioPlayer::stream, AudioPlayer::progress,
+                                         &a->audioPlayer);
+            ELOG("ServiceApp", "USB direct audio: experimental EntryNav2 playback profile");
+        }
+    }
+    if (overUsb && !direct) {
+        if (!stopping) {
+            ELOG("ServiceApp", "USB direct audio setup failed (route ready=%d, error=%d); restart service to retry",
+                 a->audioRoute.ready(), a->audioRoute.failure());
+        }
+        close(fd);
+        a->server.notifySessionEnded();
+        pthread_mutex_lock(&a->mu);
+        if (!stopping) {
+            a->audioBlocked = true;
+        }
+        a->tcpPreparing = false;
+        pthread_mutex_unlock(&a->mu);
+        pthread_mutex_unlock(&a->connectMu);
+        return;
+    }
+    pthread_mutex_lock(&a->mu);
+    a->directAudio = direct;
+    pthread_mutex_unlock(&a->mu);
     if (!overUsb) {
         a->wifiLink.connected(fd);  // before the session owns fd
     }

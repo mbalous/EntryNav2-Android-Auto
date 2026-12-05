@@ -62,6 +62,13 @@ $(eval $(call host-test,session-phone,$(SESSION_SRC),session,-lssl -lcrypto))
 $(eval $(call host-test,parsers,platform/alps_spp_codec.cpp platform/evo_ap_config.cpp))
 $(eval $(call host-test,alps-spp,platform/alps_spp.cpp platform/alps_spp_codec.cpp platform/evo_process.cpp,dbus,$$(HOST_DBUS_LIBS)))
 $(eval $(call host-test,media-recall,platform/evo_knob.cpp platform/vmost_client.cpp,,-ldl))
+$(eval $(call host-test,audio-route,platform/audio_route.cpp platform/vmost_client.cpp,,-ldl))
+$(eval $(call host-test,audio-mixer))
+$(eval $(call host-test,audio-output,platform/audio_output.cpp,,-ldl))
+$(eval $(call host-test,audio-player,platform/audio_player.cpp platform/audio_output.cpp \
+        platform/audio_route.cpp platform/vmost_client.cpp,,-ldl))
+$(eval $(call host-test,routed-audio,platform/audio_player.cpp platform/audio_output.cpp \
+        platform/audio_route.cpp platform/vmost_client.cpp,,-ldl))
 $(eval $(call host-test,kombi-phone,platform/kombi_phone.cpp))
 $(eval $(call host-test,kombi-display,platform/kombi_display.cpp platform/kombi_phone.cpp))
 $(eval $(call host-test,kombi-graph,platform/kombi_graph.cpp platform/kombi_someip.cpp))
@@ -127,6 +134,7 @@ $(HOST_BUILD)/$(1).so: $(HOST_BUILD)/obj/$(1).o
 endef
 $(eval $(call host-fixture,fake-vmostclient,tests/fake_vmostclient.c))
 $(eval $(call host-fixture,fake-vmostclient-nosym,tests/fake_vmostclient.c,-DFAKE_VMOST_NO_CONNECTED))
+$(eval $(call host-fixture,fake-audio-output,tests/fake_audio_output.c))
 comma := ,
 $(eval $(call host-fixture,fake-libasound,tests/fake_libasound.c,-pthread,-Wl$(comma)-soname$(comma)libasound.so.2 -pthread))
 
@@ -148,6 +156,8 @@ HOST_RUN_evo-input = $< $(call host-fake,fake-vmostclient)
 HOST_RUN_evo-reboot = $< $(call host-fake,fake-vmostclient)
 HOST_RUN_evo-wlan = $< $(call host-fake,fake-vmostclient) $(call host-fake,fake-vmostclient-nosym)
 HOST_RUN_evo-mic = $< $(call host-fake,fake-libasound)
+HOST_RUN_audio-output = $< $(call host-fake,fake-audio-output)
+HOST_RUN_routed-audio = $< $(call host-fake,fake-audio-output)
 HOST_RUN_wireless-phone = $< tests/fixtures/wireless_phone.golden
 
 define host-run
@@ -163,8 +173,9 @@ HOST_UNITS = evo-elf evo-input evo-control peek-timing volume-state volume-pill 
 HOST_ONLY_UNITS = spp-snapshot supervisor evo-ilm video-presentation evo-wlan evo-mic no-inherit
 HOST_KOMBI_UNITS = kombi-phone kombi-display kombi-graph kombi-guide kombi-client kombi-nav kombi-golden kombi-most
 HOST_USB_UNITS = usb-accessory usb-bridge usb-loop
+HOST_AUDIO_UNITS = audio-route audio-mixer audio-output audio-player routed-audio
 HOST_RUNS = $(HOST_UNITS) $(HOST_ONLY_UNITS) $(HOST_KOMBI_UNITS) $(HOST_USB_UNITS) \
-            aa-frame session-phone parsers alps-spp bmw-guidance media-recall evo-gps evo-capture evo-touch-live
+            $(HOST_AUDIO_UNITS) aa-frame session-phone parsers alps-spp bmw-guidance media-recall evo-gps evo-capture evo-touch-live
 
 HOST_PREREQS_alps-spp = $(HOST_BUILD)/evo-check-host
 HOST_PREREQS_evo-ilm = $(HOST_BUILD)/evo-check-host
@@ -172,13 +183,15 @@ HOST_PREREQS_evo-input = $(HOST_BUILD)/fake-vmostclient.so
 HOST_PREREQS_evo-reboot = $(HOST_BUILD)/fake-vmostclient.so
 HOST_PREREQS_evo-wlan = $(HOST_BUILD)/fake-vmostclient.so $(HOST_BUILD)/fake-vmostclient-nosym.so
 HOST_PREREQS_evo-mic = $(HOST_BUILD)/fake-libasound.so
+HOST_PREREQS_audio-output = $(HOST_BUILD)/fake-audio-output.so
+HOST_PREREQS_routed-audio = $(HOST_BUILD)/fake-audio-output.so
 $(foreach test,$(HOST_RUNS),$(eval $(call host-run,$(test),$(HOST_PREREQS_$(test)))))
 
 test-frame-host: run-host-aa-frame
 test-session-host: run-host-session-phone
 test-parsers: run-host-parsers
 test-spp-host: run-host-alps-spp
-test-media-host: run-host-media-recall
+test-media-host: run-host-media-recall $(addprefix run-host-,$(HOST_AUDIO_UNITS))
 test-kombi-core-host: $(addprefix run-host-,$(HOST_KOMBI_UNITS))
 test-kombi-host: test-kombi-core-host run-host-bmw-guidance
 test-usb-host: $(addprefix run-host-,$(HOST_USB_UNITS))

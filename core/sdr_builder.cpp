@@ -379,7 +379,7 @@ void setDiscoveryTrim(DiscoveryTrim trim) {
 
 std::vector<uint8_t> buildCarServiceDiscovery(const uint8_t* base, size_t baseLen, const char* vehicleFile,
                                               const char* softwareVersion, const DisplayPlan& display, const char* make,
-                                              DriverPosition codedSide, const char* codedModel) {
+                                              DriverPosition codedSide, const char* codedModel, bool directAudio) {
     SdrIdentity identity;
     identity.driverPosition = codedSide;  // before the file, whose "side=" and "model=" win
     if (codedModel && validCarModel(codedModel)) {
@@ -401,11 +401,26 @@ std::vector<uint8_t> buildCarServiceDiscovery(const uint8_t* base, size_t baseLe
     declareFuel(sdr, identity.fuel);
     tuneMainDisplay(sdr, display);
     declareTouchscreen(sdr, display);
-    removeMediaChannel(sdr);
+    if (!directAudio) {
+        removeMediaChannel(sdr);
+    }
     if (g_trim) {
         g_trim(sdr);
     }
-    retypeGuidanceSink(sdr);
+    if (!directAudio) {
+        retypeGuidanceSink(sdr);
+    } else {
+        Bytes format, sink, service;
+        pb::appendUint(format, 1, 16000);
+        pb::appendUint(format, 2, 16);
+        pb::appendUint(format, 3, 1);
+        pb::appendUint(sink, 1, 1);  // PCM
+        pb::appendUint(sink, 2, kSystemAudio);
+        pb::appendMessage(sink, 3, format);
+        pb::appendUint(service, 1, channel::kSystemAudio);
+        pb::appendMessage(service, 3, sink);
+        pb::appendMessage(sdr, kServiceField, service);
+    }
     return sdr;
 }
 
