@@ -73,14 +73,15 @@ uint32_t bodyField(const Message& message, uint32_t number) {
 namespace message {
 
 Message versionRequest() {
-    return versionRequest(kVersionMajor, kVersionMinor);
+    Message m = versionRequest(kVersionMajor, kVersionMinor);
+    appendBigEndian(m, 0, 2);  // Preserve the wireless request's existing trailer.
+    return m;
 }
 
 Message versionRequest(uint16_t major, uint16_t minor) {
     Message m = withId(msg::kVersionRequest);
     appendBigEndian(m, major, 2);
     appendBigEndian(m, minor, 2);
-    appendBigEndian(m, 0, 2);  // status
     return m;
 }
 

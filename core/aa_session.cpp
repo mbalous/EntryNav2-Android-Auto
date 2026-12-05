@@ -360,7 +360,7 @@ void AASession::finish() {
     if (wired_) {
         if (!running()) {
             endReason_ = End::Stopped;
-        } else if (startup_ == Startup::FinalVersion && (endReason_ == End::None || endReason_ == End::Version)) {
+        } else if (startup_ == Startup::FinalVersion && endReason_ == End::None) {
             endReason_ = requestedMinor_ == 6 ? End::Lower16 : End::Lower12;
         } else if (endReason_ == End::None) {
             endReason_ = End::Io;
@@ -442,10 +442,10 @@ bool AASession::receiveExactly(uint8_t* to, size_t size) {
     while (got < size && running() && !sendBroken_) {
         const bool settingUp = wired_ && startup_ != Startup::Running;
         if (settingUp && nowMs() - stageSince_ >= (startup_ == Startup::Tls ? 10000u : 5000u)) {
-            endReason_ = startup_ == Startup::Tls         ? End::Tls
-                         : startup_ == Startup::Discovery ? End::Discovery
-                         : !lastReceivedMs_               ? End::Silent
-                                                          : End::Version;
+            printf("[AASession] wired startup stage %u expired after %llu ms\n", static_cast<unsigned>(startup_),
+                   static_cast<unsigned long long>(nowMs() - stageSince_));
+            endReason_ =
+                startup_ == Startup::FinalVersion ? (requestedMinor_ == 6 ? End::Lower16 : End::Lower12) : End::Silent;
             return false;
         }
         if (wired_ && !settingUp) {
@@ -469,7 +469,7 @@ bool AASession::receiveExactly(uint8_t* to, size_t size) {
             return false;
         }
         // Car input (touches, rotary, mic, focus) preempts buffered frames so it never waits behind a Wi-Fi burst.
-        if (inbox_.hasPending()) {
+        if (!settingUp && inbox_.hasPending()) {
             inbox_.emptyWake();
             sendCarInput();
             if (!running() || sendBroken_) {
@@ -508,7 +508,9 @@ bool AASession::receiveExactly(uint8_t* to, size_t size) {
         }
         if (ready > 0 && nfds == 2 && (fds[1].revents & POLLIN)) {
             inbox_.emptyWake();
-            sendCarInput();
+            if (!settingUp) {
+                sendCarInput();
+            }
             if (!running() || sendBroken_) {
                 return false;
             }
@@ -690,6 +692,9 @@ AASession::Received AASession::receive(uint8_t& channel, Message& wire, Message&
     }
     g_trail.stage = kTrailDecrypt;
     const bool encrypted = header.encrypted();
+    if (wired_ && encrypted && !tls_.established()) {
+        return kNothing;
+    }
     if (encrypted) {
         const bool opened = tls_.open(wire.data(), wire.size(), plain);
         if (tls_.broken()) {

@@ -17,6 +17,7 @@ namespace evo {
 
 class UsbBridge {
 public:
+    enum class End { None, Stop, Session, Detached, Permission, Transfer };
     // Takes both: the phone, its accessory interface claimed, and the bridge's end of the socket pair. When the bridge
     // ends (the phone is unplugged or stops answering, or the session closed its end) the interface is released and
     // both are closed, which the session sees as the phone leaving.
@@ -27,8 +28,9 @@ public:
     bool start();
     bool finished() const { return finished_; }
     // Once finished.
-    bool phoneLeft() const { return phoneLeft_; }  // the USB side ended it, not the session
-    bool phoneGone() const { return phoneGone_; }  // the USB device was reported gone
+    End end() const { return end_; }
+    bool phoneLeft() const { return end() == End::Detached || end() == End::Permission || end() == End::Transfer; }
+    bool phoneGone() const { return end() == End::Detached; }
     uint64_t bytesFromPhone() const { return fromPhone_; }
     uint64_t bytesToPhone() const { return toPhone_; }
 
@@ -36,6 +38,7 @@ private:
     static void* threadMain(void* self);
     void run();
     const char* carry();  // why it ended
+    void noteUsbError(int error);
 
     UsbDevice* device_;
     AccessoryEndpoints endpoints_;
@@ -45,7 +48,8 @@ private:
     int wake_[2];  // written by the destructor: the thread leaves poll()
     pthread_t thread_;
     bool started_;
-    std::atomic<bool> stop_, finished_, phoneLeft_, phoneGone_;
+    std::atomic<bool> stop_, finished_;
+    std::atomic<End> end_;
     std::atomic<uint64_t> fromPhone_, toPhone_;
 };
 

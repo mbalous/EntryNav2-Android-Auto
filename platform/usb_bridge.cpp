@@ -42,8 +42,7 @@ UsbBridge::UsbBridge(UsbDevice* device, const AccessoryEndpoints& endpoints, int
       started_(false),
       stop_(false),
       finished_(false),
-      phoneLeft_(false),
-      phoneGone_(false),
+      end_(End::None),
       fromPhone_(0),
       toPhone_(0) {
     wake_[0] = wake_[1] = -1;
@@ -103,6 +102,14 @@ void UsbBridge::run() {
     finished_ = true;
 }
 
+void UsbBridge::noteUsbError(int error) {
+    if (error == ENODEV || error == ESHUTDOWN) {
+        end_ = End::Detached;
+    } else if (end_ != End::Detached && (error == EACCES || error == EPERM)) {
+        end_ = End::Permission;
+    }
+}
+
 const char* UsbBridge::carry() {
     UsbTransfer in, out, empty;
     in.endpoint = endpoints_.in;
@@ -121,7 +128,7 @@ const char* UsbBridge::carry() {
             if (!device_->submit(&in)) {
                 const int error = errno;
                 ELOG("UsbBridge", "submit read endpoint 0x%02x failed: errno %d", in.endpoint, error);
-                phoneGone_ = error == ENODEV;
+                noteUsbError(error);
                 why = "read refused";
                 break;
             }
@@ -131,7 +138,7 @@ const char* UsbBridge::carry() {
             if (!device_->submit(&out)) {
                 const int error = errno;
                 ELOG("UsbBridge", "submit write endpoint 0x%02x failed: errno %d", out.endpoint, error);
-                phoneGone_ = error == ENODEV;
+                noteUsbError(error);
                 why = "write refused";
                 break;
             }
@@ -149,9 +156,7 @@ const char* UsbBridge::carry() {
                 if (transfer->status || transfer->done > in.data.size()) {
                     ELOG("UsbBridge", "read endpoint 0x%02x completion status %d", transfer->endpoint,
                          transfer->status);
-                    if (transfer->status == -ENODEV) {
-                        phoneGone_ = true;
-                    }
+                    noteUsbError(-transfer->status);
                     why = "read failed";
                 } else {
                     readTimeouts = 0;
@@ -164,9 +169,7 @@ const char* UsbBridge::carry() {
                 if (transfer->status || transfer->done != transfer->data.size()) {
                     ELOG("UsbBridge", "write endpoint 0x%02x completion status %d, %zu of %zu bytes",
                          transfer->endpoint, transfer->status, transfer->done, transfer->data.size());
-                    if (transfer->status == -ENODEV) {
-                        phoneGone_ = true;
-                    }
+                    noteUsbError(-transfer->status);
                     why = "write failed";
                 } else {
                     toPhone_ += transfer->done;
@@ -178,7 +181,7 @@ const char* UsbBridge::carry() {
                             const int error = errno;
                             ELOG("UsbBridge", "submit empty write endpoint 0x%02x failed: errno %d", empty.endpoint,
                                  error);
-                            phoneGone_ = error == ENODEV;
+                            noteUsbError(error);
                             why = "write refused";
                         }
                     }
@@ -189,7 +192,7 @@ const char* UsbBridge::carry() {
             out.data.clear();
         }
         if (device_->gone()) {
-            phoneGone_ = true;
+            end_ = End::Detached;
             why = "USB device disappeared";
         }
         if (why || reaped) {
@@ -246,7 +249,9 @@ const char* UsbBridge::carry() {
     if (!why) {
         why = kStopped;
     }
-    phoneLeft_ = why != kStopped && why != kSessionClosed;
+    if (end_ == End::None) {
+        end_ = why == kStopped ? End::Stop : why == kSessionClosed ? End::Session : End::Transfer;
+    }
     // The transfers in flight point into this function's buffers: get them back before leaving.
     if (reading) {
         device_->cancel(&in);
