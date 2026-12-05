@@ -539,6 +539,20 @@ public:
         }
     }
     void setQuiet(bool quiet) { quiet_ = quiet; }
+    // Collect asynchronous replies without sending a frame that could advance the session loop.
+    void drainFor(int ms) {
+        const long long until = monotonicMs() + ms;
+        uint8_t channel = 0, flags = 0;
+        Bytes message;
+        while (!lost_) {
+            const long long left = until - monotonicMs();
+            pollfd pfd = {fd_, POLLIN, 0};
+            if (left <= 0 || poll(&pfd, 1, static_cast<int>(left)) <= 0 || receive(channel, flags, message) <= 0) {
+                break;
+            }
+        }
+    }
+
     bool headUnitPing(bool answer) {
         uint8_t channel = 0, flags = 0;
         Bytes message;
@@ -1210,7 +1224,7 @@ std::string directAudioSession() {
     phone.send(8, kSealed, bytes({0x80, 0x02}));
     phone.send(8, kSealed, bytes({0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, 6, 1, 2}));
     phone.settle();
-    phone.headUnitPings(30, false);
+    phone.drainFor(30);
     const std::vector<std::string> events = takeEvents();
     const std::vector<std::string> expected = {
         "audio stream ch=8 session=7 config=1 start=1",   "audio data ch=8 session=7 1122",
@@ -1254,17 +1268,17 @@ std::string pacedAudioAcks() {
     phone.send(9, kSealed, bytes({0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, 2}) + pcm);
     phone.settle();
     const std::string ack = "hu ch=9 fl=0b 8004 08051001";
-    phone.headUnitPings(350, false);
+    phone.drainFor(350);
     if (std::count(log.begin(), log.end(), ack) != 0) {
         return "music was acknowledged without queue progress";
     }
     link.audio.release(1, 7200);
-    phone.headUnitPings(100, false);
+    phone.drainFor(100);
     if (std::count(log.begin(), log.end(), ack) != 0) {
         return "partial queue progress acknowledged an incomplete packet";
     }
     link.audio.release(1, 7200);
-    phone.headUnitPings(100, false);
+    phone.drainFor(100);
     if (std::count(log.begin(), log.end(), ack) != 1) {
         return "queue progress did not release exactly one music ack";
     }
@@ -1277,17 +1291,17 @@ std::string pacedAudioAcks() {
     phone.send(9, kSealed, bytes({0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, 3}) + pcm);
     phone.settle();
     link.audio.release(1, 14400);  // progress from the stopped stream must not acknowledge the new stream
-    phone.headUnitPings(100, false);
+    phone.drainFor(100);
     const std::string nextAck = "hu ch=9 fl=0b 8004 08061001";
     if (std::count(log.begin(), log.end(), nextAck) != 0) {
         return "stale queue progress acknowledged a new stream";
     }
-    phone.headUnitPings(1100, false);
+    phone.drainFor(1100);
     if (std::count(log.begin(), log.end(), nextAck) != 1) {
         return "stalled audio ack did not time out exactly once";
     }
     link.audio.release(1, 14400);
-    phone.headUnitPings(100, false);
+    phone.drainFor(100);
     if (std::count(log.begin(), log.end(), nextAck) != 1) {
         return "late queue progress duplicated an ack";
     }
