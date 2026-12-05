@@ -135,6 +135,13 @@ private:
         if (transition_ != Transition::None) {
             return observe();
         }
+        std::vector<UsbPhone> phones;
+        std::vector<std::string> diagnostics;
+        const int scanError = listUsbPhones(setup_.sysfs, setup_.port, phones, &diagnostics);
+        logScan(scanError, phones.size(), diagnostics);
+        if (scanError) {
+            return setup_.turnMs;
+        }
         for (auto it = parked_.begin(); it != parked_.end();) {
             UsbPhone now;
             if (!readUsbDevice(setup_.sysfs, it->first, now) || !sameEnumeration(now, it->second)) {
@@ -143,9 +150,6 @@ private:
                 ++it;
             }
         }
-        std::vector<UsbPhone> phones, skipped;
-        listUsbPhones(setup_.sysfs, setup_.port, phones, &skipped);
-        logCandidates(phones, skipped);
         const UsbPhone* chosen = nullptr;
         for (const auto& phone : phones) {
             if (parked_.count(phone.port)) {
@@ -178,30 +182,31 @@ private:
 
     unsigned idleDelay() const { return watch_ >= 0 ? 5000 : setup_.turnMs; }
 
-    void logCandidates(const std::vector<UsbPhone>& phones, const std::vector<UsbPhone>& skipped) {
-        std::map<std::string, UsbPhone> next;
-        for (size_t i = 0; i < phones.size() + skipped.size(); ++i) {
-            const bool eligible = i < phones.size();
-            const UsbPhone& phone = eligible ? phones[i] : skipped[i - phones.size()];
-            auto old = observed_.find(phone.port);
-            if (old == observed_.end() || !sameEnumeration(phone, old->second) ||
-                eligible != (eligible_.count(phone.port) != 0)) {
-                ELOG("UsbLoop", "%s on %s: bus %u, address %u, %04x:%04x%s", eligible ? "candidate" : "skipped",
-                     phone.port.c_str(), phone.bus, phone.address, phone.vendor, phone.product,
-                     phone.accessory ? " (accessory)" : "");
+    void logScan(int error, size_t candidates, std::vector<std::string>& diagnostics) {
+        if (error) {
+            if (error != lastScanError_) {
+                ELOG("UsbLoop", "USB sysfs scan unreadable: errno %d (%s)", error, strerror(error));
             }
-            next[phone.port] = phone;
+            lastScanError_ = error;
+            return;
         }
-        for (const auto& old : observed_) {
-            if (!next.count(old.first)) {
-                ELOG("UsbLoop", "device on %s disappeared from sysfs", old.first.c_str());
+        if (haveSnapshot_ && !lastScanError_ && diagnostics == lastSnapshot_) {
+            return;
+        }
+        const char* phase = lastScanError_ ? "recovered" : haveSnapshot_ ? "changed" : "initial";
+        const char* scope = setup_.port.empty() ? "all ports" : setup_.port.c_str();
+        if (diagnostics.empty()) {
+            ELOG("UsbLoop", "%s USB snapshot (%s): no port devices enumerated", phase, scope);
+        } else {
+            ELOG("UsbLoop", "%s USB snapshot (%s): %zu port devices, %zu descriptor candidates", phase, scope,
+                 diagnostics.size(), candidates);
+            for (const auto& line : diagnostics) {
+                ELOG("UsbLoop", "  %s", line.c_str());
             }
         }
-        observed_.swap(next);
-        eligible_.clear();
-        for (const auto& phone : phones) {
-            eligible_[phone.port] = true;
-        }
+        haveSnapshot_ = true;
+        lastScanError_ = 0;
+        lastSnapshot_.swap(diagnostics);
     }
 
     std::unique_ptr<UsbDevice> openCurrent(const UsbPhone& phone) {
@@ -387,8 +392,10 @@ private:
     unsigned failures_ = 0, sessions_ = 0, openingMinor_ = 0;
     bool stale_ = false, reswitched_ = false, reset_ = false, ambiguous_ = false;
     int watch_ = -1;
-    std::map<std::string, UsbPhone> parked_, observed_;
-    std::map<std::string, bool> eligible_;
+    std::map<std::string, UsbPhone> parked_;
+    bool haveSnapshot_ = false;
+    int lastScanError_ = 0;
+    std::vector<std::string> lastSnapshot_;
 };
 
 }  // namespace

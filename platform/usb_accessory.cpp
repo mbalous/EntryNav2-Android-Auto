@@ -6,6 +6,7 @@
 #include <dirent.h>
 #include <sys/stat.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
@@ -62,13 +63,24 @@ bool isAccessory(unsigned vendor, unsigned product) {
 }
 
 // The entries of the folder whose name starts with `prefix`.
-std::vector<std::string> entries(const std::string& folder, const std::string& prefix) {
+std::vector<std::string> entries(const std::string& folder, const std::string& prefix, int* error = nullptr) {
     std::vector<std::string> names;
     DIR* dir = opendir(folder.c_str());
     if (!dir) {
+        if (error) {
+            *error = errno;
+        }
         return names;
     }
-    while (dirent* entry = readdir(dir)) {
+    for (;;) {
+        errno = 0;
+        dirent* entry = readdir(dir);
+        if (!entry) {
+            if (error) {
+                *error = errno;
+            }
+            break;
+        }
         if (!strncmp(entry->d_name, prefix.c_str(), prefix.size())) {
             names.push_back(entry->d_name);
         }
@@ -104,18 +116,13 @@ bool peripheralClass(unsigned kind) {
     }
 }
 
-bool looksLikeAndroid(const std::string& sysfs, const std::string& port, bool& peripheral) {
-    const std::vector<std::string> interfaces = entries(sysfs, port + ":");
-    bool phone = false;
-    peripheral = false;
-    for (size_t i = 0; i < interfaces.size(); ++i) {
-        unsigned kind = 0;
-        if (readNumber(sysfs + "/" + interfaces[i] + "/bInterfaceClass", 16, kind)) {
-            phone = phone || kind == kClassImage || kind == kClassVendor;
-            peripheral = peripheral || peripheralClass(kind);
-        }
+std::string hexClass(int kind) {
+    if (kind < 0) {
+        return "?";
     }
-    return phone;
+    char text[8];
+    snprintf(text, sizeof(text), "%02x", static_cast<unsigned>(kind));
+    return text;
 }
 
 }  // namespace
@@ -172,46 +179,119 @@ bool readUsbDevice(const char* sysfs, const std::string& port, UsbPhone& out) {
     return true;
 }
 
-void listUsbPhones(const char* sysfs, const std::string& onlyPort, std::vector<UsbPhone>& out,
-                   std::vector<UsbPhone>* skipped) {
+int listUsbPhones(const char* sysfs, const std::string& onlyPort, std::vector<UsbPhone>& out,
+                  std::vector<std::string>* diagnostics) {
     out.clear();
-    if (skipped) {
-        skipped->clear();
+    if (diagnostics) {
+        diagnostics->clear();
     }
+    int error = 0;
+    std::vector<std::string> names = entries(sysfs, "", &error);
+    if (error) {
+        return error;
+    }
+    std::sort(names.begin(), names.end());
     std::vector<UsbPhone> fallback;
-    const std::vector<std::string> names = entries(sysfs, onlyPort);
-    for (size_t i = 0; i < names.size(); ++i) {
+    std::vector<size_t> fallbackLines;
+    for (const auto& port : names) {
         // Devices only: interfaces have a ':' and root hubs are named "usbN", neither is a valid port name.
-        UsbPhone phone;
-        unsigned kind = 0;
-        if ((!onlyPort.empty() && names[i] != onlyPort) || !readUsbDevice(sysfs, names[i], phone) ||
-            !readNumber(std::string(sysfs) + "/" + names[i] + "/bDeviceClass", 16, kind) || kind == kClassHub) {
+        if (!validUsbPort(port)) {
             continue;
         }
-        bool peripheral = false;
-        const bool phoneInterface = looksLikeAndroid(sysfs, phone.port, peripheral);
-        if (phone.vendor == kAppleVendor || fixedDevice(std::string(sysfs) + "/" + phone.port) ||
-            (phone.vendor == kGoogleVendor && (phone.product == 0x2d02 || phone.product == 0x2d03)) ||
-            (!phone.accessory && (peripheralClass(kind) || peripheral))) {
-            if (skipped) {
-                skipped->push_back(phone);
+        const bool selected = onlyPort.empty() || onlyPort == port;
+        if (!selected && !diagnostics) {
+            continue;
+        }
+        const std::string device = std::string(sysfs) + "/" + port;
+        UsbPhone phone;
+        const bool readable = readUsbDevice(sysfs, port, phone);
+        unsigned kind = 0, vendor = phone.vendor, product = phone.product;
+        const bool knownClass = readNumber(device + "/bDeviceClass", 16, kind);
+        bool peripheral = false, imaging = false, vendorInterface = false;
+        std::string classes;
+        const std::string prefix = port + ":";
+        for (auto it = std::lower_bound(names.begin(), names.end(), prefix);
+             it != names.end() && it->compare(0, prefix.size(), prefix) == 0; ++it) {
+            unsigned iface = 0;
+            const bool known = readNumber(std::string(sysfs) + "/" + *it + "/bInterfaceClass", 16, iface);
+            if (known) {
+                imaging = imaging || iface == kClassImage;
+                vendorInterface = vendorInterface || iface == kClassVendor;
+                peripheral = peripheral || peripheralClass(iface);
             }
+            if (diagnostics) {
+                if (!classes.empty()) {
+                    classes += ',';
+                }
+                classes += hexClass(known ? static_cast<int>(iface) : -1);
+            }
+        }
+        const char* reason = nullptr;
+        if (!selected) {
+            reason = "skipped: outside configured port";
+        } else if (!readable || !knownClass) {
+            reason = "skipped: device descriptors unreadable or still enumerating";
+        } else if (kind == kClassHub) {
+            reason = "skipped: USB hub";
+        } else if (phone.vendor == kAppleVendor) {
+            reason = "skipped: Apple device";
+        } else if (fixedDevice(device)) {
+            reason = "skipped: fixed/internal device";
+        } else if (phone.vendor == kGoogleVendor && (phone.product == 0x2d02 || phone.product == 0x2d03)) {
+            reason = "skipped: audio-only AOA mode";
         } else if (phone.accessory) {
             out.insert(out.begin(), phone);
-        } else if (phoneInterface) {
+            AccessoryEndpoints endpoints;
+            reason = diagnostics && !readAccessoryEndpoints(sysfs, port, endpoints)
+                         ? "candidate: AOA data mode, no unambiguous bulk IN/OUT pair yet"
+                         : "candidate: AOA data mode with bulk IN/OUT";
+        } else if (peripheralClass(kind)) {
+            reason = "skipped: peripheral device class";
+        } else if (peripheral) {
+            reason = "skipped: peripheral interface class";
+        } else if (imaging || vendorInterface) {
             out.push_back(phone);
+            reason = imaging ? "candidate: imaging interface" : "candidate: vendor-class interface";
         } else if (kind == 0 || kind == kClassVendor) {
             fallback.push_back(phone);
-        } else if (skipped) {
-            skipped->push_back(phone);
+        } else {
+            reason = "skipped: no phone-like interface and no fallback for this device class";
+        }
+        if (diagnostics) {
+            char ids[40] = "VID:PID unknown";
+            if (readable ||
+                (readNumber(device + "/idVendor", 16, vendor) && readNumber(device + "/idProduct", 16, product))) {
+                snprintf(ids, sizeof(ids), "VID:PID %04x:%04x", vendor, product);
+            }
+            std::string line = port + ": " + ids;
+            if (readable) {
+                char path[48];
+                snprintf(path, sizeof(path), ", bus %u address %u", phone.bus, phone.address);
+                line += path;
+            }
+            line += ", device class " + hexClass(knownClass ? static_cast<int>(kind) : -1);
+            line += ", interface classes " + (classes.empty() ? std::string("none") : classes) + "; ";
+            if (reason) {
+                line += reason;
+            } else {
+                fallbackLines.push_back(diagnostics->size());
+            }
+            diagnostics->push_back(line);
         }
     }
-    if (out.empty() && fallback.size() == 1) {
+    const bool soleFallback = out.empty() && fallback.size() == 1;
+    if (diagnostics) {
+        const char* reason = soleFallback  ? "candidate: sole fallback without a phone-like interface"
+                             : out.empty() ? "skipped: multiple fallback candidates"
+                                           : "skipped: a stronger USB candidate is present";
+        for (size_t index : fallbackLines) {
+            (*diagnostics)[index] += reason;
+        }
+    }
+    if (soleFallback) {
         out.swap(fallback);
     }
-    if (skipped) {
-        skipped->insert(skipped->end(), fallback.begin(), fallback.end());
-    }
+    return 0;
 }
 
 bool readAccessoryEndpoints(const char* sysfs, const std::string& port, AccessoryEndpoints& out) {

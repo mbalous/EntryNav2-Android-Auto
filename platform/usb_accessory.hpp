@@ -36,8 +36,10 @@ struct AccessoryEndpoints {
 // A port name as the kernel writes it: bus, dash, port, then ".port" per hub. Nothing else, so it can go in a path.
 bool validUsbPort(const std::string& port);
 
-void listUsbPhones(const char* sysfs, const std::string& onlyPort, std::vector<UsbPhone>& out,
-                   std::vector<UsbPhone>* skipped = nullptr);
+// Returns zero for a successful scan (including an empty bus), or the scan's errno.
+// Optional diagnostics describe every physical port entry, including ones outside the configured port.
+int listUsbPhones(const char* sysfs, const std::string& onlyPort, std::vector<UsbPhone>& out,
+                  std::vector<std::string>* diagnostics = nullptr);
 // The device at that port right now, whatever it is; false when there is none or it cannot be read.
 bool readUsbDevice(const char* sysfs, const std::string& port, UsbPhone& out);
 // False until the kernel exposes a non-ADB accessory interface with both bulk endpoints.

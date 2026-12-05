@@ -92,6 +92,43 @@ struct Run {
     }
 };
 
+void deduplicatedStartupSnapshot() {
+    fake::Bus bus, disk;
+    disk.device("1-1", 1, 9, 0x0781, 0x5567, 0, 8);
+    phones.clear();
+    FILE* log = tmpfile();
+    CHECK(log != nullptr);
+    fflush(stdout);
+    const int saved = dup(STDOUT_FILENO);
+    CHECK(saved >= 0 && dup2(fileno(log), STDOUT_FILENO) >= 0);
+    {
+        Run run(bus);
+        run.waitTurns(5);
+        const std::string moved = bus.root + "-offline";
+        CHECK(rename(bus.root.c_str(), moved.c_str()) == 0);
+        run.waitTurns(5);
+        CHECK(rename(moved.c_str(), bus.root.c_str()) == 0);
+        run.waitTurns(5);
+        CHECK(symlink((disk.root + "/1-1:1.0").c_str(), (bus.root + "/1-1:1.0").c_str()) == 0);
+        CHECK(symlink((disk.root + "/1-1").c_str(), (bus.root + "/1-1").c_str()) == 0);
+        run.waitTurns(5);
+    }
+    fflush(stdout);
+    CHECK(dup2(saved, STDOUT_FILENO) >= 0);
+    close(saved);
+    rewind(log);
+    char text[4096] = {};
+    CHECK(fread(text, 1, sizeof(text) - 1, log) > 0);
+    fclose(log);
+    const char* first = strstr(text, "initial USB snapshot (all ports): no port devices enumerated");
+    const char* error = strstr(text, "USB sysfs scan unreadable");
+    const char* recovered = strstr(text, "recovered USB snapshot (all ports): no port devices enumerated");
+    const char* changed = strstr(text, "changed USB snapshot (all ports): 1 port devices, 0 descriptor candidates");
+    CHECK(first && error && recovered && changed && first < error && error < recovered && recovered < changed);
+    CHECK(!strstr(error + 1, "USB sysfs scan unreadable") && !strstr(changed + 1, "changed USB snapshot"));
+    CHECK(strstr(changed, "1-1: VID:PID 0781:5567") && strstr(changed, "skipped: peripheral interface class"));
+}
+
 void preplugged() {
     fake::Bus bus;
     fake::Phone phone;
@@ -296,6 +333,7 @@ void lowerProfileReopensOnlySameDevice() {
 }  // namespace
 
 int main() {
+    deduplicatedStartupSnapshot();
     preplugged();
     hotplugAndUnplugDuringHandshake();
     ownershipFailure(EBUSY);
