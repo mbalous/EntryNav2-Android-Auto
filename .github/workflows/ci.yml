@@ -45,7 +45,7 @@ jobs:
         run: |
           packages=(ca-certificates ccache g++ gcc git libssl-dev make)
           if [[ "$CHECK_TARGET" == check ]]; then
-            packages+=(dbus libdbus-1-dev pkg-config protobuf-compiler python3 python3-protobuf python3-venv shellcheck)
+            packages+=(dbus libdbus-1-dev pkg-config protobuf-compiler python3 python3-protobuf python3-venv)
           fi
           apt-get update
           apt-get install -y --no-install-recommends "${packages[@]}"
@@ -74,7 +74,7 @@ jobs:
           git config --global --add safe.directory "$PWD"
           export CCACHE_DIR="$PWD/.ccache"
           ccache --zero-stats
-          make -j"$(nproc)" --output-sync=target "$CHECK_TARGET"
+          make -j"$(nproc)" --output-sync=target "$CHECK_TARGET" STYLE_SHELLCHECK=
       - name: Host compiler cache statistics
         if: "!cancelled() && steps.host-check.outcome != 'skipped'"
         run: CCACHE_DIR="$PWD/.ccache" ccache --show-stats
@@ -122,4 +122,42 @@ jobs:
         run: |
           /usr/bin/python3 tools/verify_sdk.py
           /usr/bin/python3 -m unittest discover -s tests -p test_sdk_artifact.py
+
+  static-validation:
+    name: Static validation (advisory)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install analyzers
+        id: tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang clang-tidy clang-tools cppcheck g++-arm-linux-gnueabihf shellcheck
+      - name: Prepare ARM analysis inputs
+        id: arm-inputs
+        run: |
+          docker build -t entrynav2-tc:4.7 toolchain
+          docker run --rm --network none entrynav2-tc:4.7 tar -C /opt -cf - hdr-armhf | tar -xf - -C "$RUNNER_TEMP"
+          # Use the actual Make recipes without compiling or duplicating the source inventory.
+          make -Bn compile-arm hmiapp/live_data_app.o \
+            'CXX=clang++ --target=arm-linux-gnueabihf' "HDR_ROOT=$RUNNER_TEMP/hdr-armhf/usr" |
+            jq -Rn --arg directory "$PWD" \
+              '[inputs | capture("^(?<command>clang\\+\\+ .* -c (?<file>[^ ]+) -o [^ ]+)$") | .directory = $directory]' \
+              > "$RUNNER_TEMP/compile_commands.json"
+          git ls-files 'core/*.cpp' 'platform/*.cpp' 'hmiapp/*.cpp' 'tools/*.cpp' | sort > "$RUNNER_TEMP/arm-sources"
+          jq -r '.[].file' "$RUNNER_TEMP/compile_commands.json" | sort | diff -u "$RUNNER_TEMP/arm-sources" -
+      - name: cppcheck
+        if: ${{ !cancelled() && steps.arm-inputs.outcome == 'success' }}
+        run: cppcheck --project="$RUNNER_TEMP/compile_commands.json" --platform=unix32 --error-exitcode=1 -j"$(nproc)"
+      - name: clang-tidy
+        if: ${{ !cancelled() && steps.arm-inputs.outcome == 'success' }}
+        run: |
+          run-clang-tidy -p "$RUNNER_TEMP" -j "$(nproc)" -checks='-*,clang-analyzer-*' \
+            -warnings-as-errors='*' -header-filter='/(core|platform|hmiapp|tools)/'
+      - name: ShellCheck
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        run: make shellcheck
 
