@@ -220,7 +220,7 @@ private:
 
     void openFailed(const UsbPhone& phone, int why) {
         ELOG("UsbLoop", "open/claim on %s failed: errno %d", phone.port.c_str(), why);
-        if (denied(why) || ++failures_ >= 4) {
+        if (why == EACCES || why == EPERM || ++failures_ >= 4) {
             park(phone, "USB open/claim not available");
         }
     }

@@ -240,6 +240,9 @@ const char* UsbBridge::carry() {
             why = kSessionClosed;
         }
         if ((fds[0].revents & (POLLERR | POLLHUP | POLLNVAL)) && !(fds[0].revents & device_->waitEvents())) {
+            if (fds[0].revents & POLLHUP) {
+                end_ = End::Detached;
+            }
             why = "USB poll ended";
         }
         if (!why && writing && monoMs() - writingSince >= kWriteLimitMs) {
