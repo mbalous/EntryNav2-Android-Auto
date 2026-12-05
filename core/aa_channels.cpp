@@ -175,19 +175,20 @@ bool AASession::onVersion(const Message& message) {
         const unsigned status = (message[6] << 8) | message[7];
         printf("[AASession] wired VersionResponse %u.%u, status %u\n", major, minor, status);
         const bool validVersion = major > 0 && major < 0x8000 && minor < 0x8000;
-        if (startup_ == Startup::Version && !wiredOpeningMinor_ && validVersion && major == 1 && minor >= 2) {
+        const bool coversOpening = major > 6 || (major == 6 && minor >= 1);
+        const bool coversLegacy = major > 1 || (major == 1 && minor >= 2);
+        if (startup_ == Startup::Version && !wiredOpeningMinor_ && validVersion && coversLegacy && !coversOpening) {
             openingReply_.assign(message.begin(), message.begin() + 8);
             startup_ = Startup::FinalVersion;
-            return requestWiredVersion(1, minor >= 6 ? 6 : 2);
+            return requestWiredVersion(1, major > 1 || minor >= 6 ? 6 : 2);
         }
         if (startup_ == Startup::FinalVersion &&
-            (major == 6 || std::equal(openingReply_.begin(), openingReply_.end(), message.begin()))) {
+            (coversOpening || std::equal(openingReply_.begin(), openingReply_.end(), message.begin()))) {
             // A late opening reply has no request ID and cannot confirm the selected profile.
             return true;
         }
         const bool lower = wiredOpeningMinor_ || startup_ == Startup::FinalVersion;
-        const bool compatible =
-            lower ? major == 1 && minor >= requestedMinor_ : major > 6 || (major == 6 && minor >= 1);
+        const bool compatible = lower ? major > 1 || (major == 1 && minor >= requestedMinor_) : coversOpening;
         if (!validVersion || !compatible || status == 0xffff) {
             endReason_ = End::Version;
             return false;

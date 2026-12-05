@@ -1210,7 +1210,7 @@ std::string quietPhone() {
     return std::string();
 }
 
-std::string wiredStartup(bool fallback) {
+std::string wiredStartup(int fallbackMinor) {
     std::vector<std::string> log;
     fake::SessionClock clock;
     aa::AASession session;
@@ -1228,14 +1228,14 @@ std::string wiredStartup(bool fallback) {
     if (!session.start(fds[0], true) || !phone.control(1, bytes({0, 6, 0, 1})) || session.projectionReady()) {
         failure = "wired link must request 6.1 and start unready";
     } else {
-        const Bytes lower = bytes({0, 3, 0, 8, 0, 2, 0, 1, 0, 6, 0xff, 0xff});
-        if (fallback) {
+        const Bytes lower = bytes({0, 3, 0, 8, 0, 2, 0, 1, 0, fallbackMinor, 0xff, 0xff});
+        if (fallbackMinor) {
             phone.raw("opening rejection and buffered duplicate", lower + lower);
-            if (!phone.control(1, bytes({0, 1, 0, 6}))) {
+            if (!phone.control(1, bytes({0, 1, 0, fallbackMinor}))) {
                 failure = "lower version was not requested before TLS";
             }
             phone.raw("late opening rejection", lower);
-            phone.send(0, kPlain, bytes({0, 2, 0, 1, 0, 6, 0, 0}));
+            phone.send(0, kPlain, bytes({0, 2, 0, 1, 0, fallbackMinor, 0, 0}));
         } else {
             phone.raw("split fresh reply", Bytes(stale.begin(), stale.begin() + 6));
             phone.raw("remainder and duplicate", Bytes(stale.begin() + 6, stale.end()) + stale);
@@ -1269,6 +1269,42 @@ std::string wiredStartup(bool fallback) {
     }
     session.stop();
     close(fds[1]);
+    return failure;
+}
+
+std::string ambiguousWiredReply() {
+    std::vector<std::string> log;
+    TestClock clock;
+    aa::AASession session(TestClock::now, &clock);
+    int fds[2];
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, fds) != 0) {
+        return "socketpair";
+    }
+    Phone phone(fds[1], log, true);
+    watch(session, true);
+    std::string failure;
+    if (!session.start(fds[0], true) || !phone.control(1, bytes({0, 6, 0, 1}))) {
+        failure = "opening request missing";
+    } else {
+        const Bytes reply = bytes({0, 2, 0, 1, 0, 7, 0, 2});
+        phone.send(0, kPlain, reply);
+        if (!phone.control(1, bytes({0, 1, 0, 6}))) {
+            failure = "lower request missing";
+        } else {
+            phone.send(0, kPlain, reply);
+            pollfd p = {fds[1], POLLIN, 0};
+            if (poll(&p, 1, 150) != 0) {
+                failure = "ambiguous reply caused a response before the deadline";
+            }
+            clock.ms += 5000;
+            if (!waitEnded(session) || session.endReason() != aa::AASession::End::Lower16 ||
+                session.projectionReady()) {
+                failure = "indistinguishable duplicate did not request a fresh lower-version link";
+            }
+        }
+    }
+    close(fds[1]);
+    session.stop();
     return failure;
 }
 
@@ -2879,8 +2915,10 @@ int main(int argc, char** argv) {
     takeEvents();
     const std::string quiet = writing ? std::string() : quietPhone();
     takeEvents();
-    const std::string wired = writing ? std::string() : wiredStartup(false);
-    const std::string fallback = writing ? std::string() : wiredStartup(true);
+    const std::string wired = writing ? std::string() : wiredStartup(0);
+    const std::string fallback = writing ? std::string() : wiredStartup(6);
+    const std::string legacy = writing ? std::string() : wiredStartup(2);
+    const std::string ambiguous = writing ? std::string() : ambiguousWiredReply();
     takeEvents();
     const std::string broken = writing ? std::string() : brokenStream();
     takeEvents();
@@ -2959,8 +2997,9 @@ int main(int argc, char** argv) {
         return 1;
     }
     puts("PASS session, quiet phone: answered pings keep it, unanswered ones end it within the silence limit");
-    if (!wired.empty() || !fallback.empty()) {
-        printf("FAIL wired startup: 6.1 '%s', fallback '%s'\n", wired.c_str(), fallback.c_str());
+    if (!wired.empty() || !fallback.empty() || !legacy.empty() || !ambiguous.empty()) {
+        printf("FAIL wired startup: 6.1 '%s', 1.6 '%s', 1.2 '%s', ambiguous '%s'\n", wired.c_str(), fallback.c_str(),
+               legacy.c_str(), ambiguous.c_str());
         return 1;
     }
     puts("PASS wired startup: stale/split frames, fallback, fragmented TLS, discovery, and liveness");

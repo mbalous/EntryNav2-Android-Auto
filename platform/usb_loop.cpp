@@ -210,7 +210,12 @@ private:
             errno = ENODEV;
             return std::unique_ptr<UsbDevice>();
         }
-        return std::unique_ptr<UsbDevice>(setup_.open(phone.bus, phone.address));
+        std::unique_ptr<UsbDevice> device(setup_.open(phone.bus, phone.address));
+        if (device && (!readUsbDevice(setup_.sysfs, phone.port, now) || !sameEnumeration(now, phone))) {
+            device.reset();
+            errno = ENODEV;
+        }
+        return device;
     }
 
     void openFailed(const UsbPhone& phone, int why) {
@@ -222,13 +227,16 @@ private:
 
     void bridgeEnded() {
         const auto end = host_.usbSessionEnd();
-        const bool gone = bridge_->phoneGone();
+        const auto link = bridge_->end();
+        const bool gone = link == UsbBridge::End::Detached;
         const uint32_t elapsed = host_.nowMs() - bridgeSince_;
-        ELOG("UsbLoop", "session ended after %u ms (session cause %d, detached %d)", elapsed, static_cast<int>(end),
-             gone);
+        ELOG("UsbLoop", "session ended after %u ms (GAL cause %d, transport cause %d)", elapsed, static_cast<int>(end),
+             static_cast<int>(link));
         bridge_.reset();
-        if (gone || end == UsbHost::End::Stop) {
-            park(target_, gone ? "USB detached" : "session stopped");
+        if (gone || link == UsbBridge::End::Permission || end == UsbHost::End::Stop) {
+            park(target_, gone                                 ? "USB detached"
+                          : link == UsbBridge::End::Permission ? "USB permission lost"
+                                                               : "session stopped");
             target_ = UsbPhone();
         } else if ((end == UsbHost::End::Lower12 || end == UsbHost::End::Lower16) && !openingMinor_ && sessions_ == 1) {
             openingMinor_ = end == UsbHost::End::Lower16 ? 6 : 2;
@@ -289,10 +297,12 @@ private:
     }
 
     void resetPhone(const UsbPhone& phone) {
+        UsbPhone now;
         AccessoryEndpoints endpoints;
         auto device = openCurrent(phone);
         if (!device || !readAccessoryEndpoints(setup_.sysfs, phone.port, endpoints) ||
-            !device->claimInterface(endpoints.interface)) {
+            !device->claimInterface(endpoints.interface) || !readUsbDevice(setup_.sysfs, phone.port, now) ||
+            !sameEnumeration(phone, now) || now.serial != phone.serial || now.interfaces != 1) {
             park(phone, "cannot establish exclusive accessory ownership for reset");
             return;
         }
@@ -304,7 +314,6 @@ private:
         ELOG("UsbLoop", "targeted USB reset on %s returned errno %d; observing bus", phone.port.c_str(), error);
         transition_ = Transition::Reset;
         transitionSince_ = host_.nowMs();
-        departed_ = false;
     }
 
     void askPhone(const UsbPhone& phone, bool recovery) {
@@ -329,9 +338,8 @@ private:
         if (result == kSwitchAsked) {
             transition_ = Transition::Switch;
             transitionSince_ = started;
-            departed_ = false;
         } else if (denied(-probe) || denied(-start) ||
-                   (!recovery && (result == kSwitchNotAndroid || ++failures_ >= 4))) {
+                   (!recovery && ((result == kSwitchNotAndroid && probe != -EPIPE) || ++failures_ >= 4))) {
             park(phone, "AOA probe or identity transfer refused");
         }
     }
@@ -341,8 +349,7 @@ private:
         const bool present = readUsbDevice(setup_.sysfs, target_.port, current);
         const bool original = present && sameEnumeration(current, target_);
         const uint32_t elapsed = host_.nowMs() - transitionSince_;
-        departed_ = departed_ || !original;
-        if (present && departed_ &&
+        if (present && !original &&
             (!samePort(target_, current) || !compatibleSerial(target_, current) ||
              (transition_ == Transition::Switch && !current.accessory) ||
              (transition_ == Transition::Reset && (target_.serial.empty() || target_.serial != current.serial)))) {
@@ -378,7 +385,7 @@ private:
     Transition transition_ = Transition::None;
     uint32_t episodeSince_ = 0, bridgeSince_ = 0, transitionSince_ = 0;
     unsigned failures_ = 0, sessions_ = 0, openingMinor_ = 0;
-    bool stale_ = false, reswitched_ = false, reset_ = false, departed_ = false, ambiguous_ = false;
+    bool stale_ = false, reswitched_ = false, reset_ = false, ambiguous_ = false;
     int watch_ = -1;
     std::map<std::string, UsbPhone> parked_, observed_;
     std::map<std::string, bool> eligible_;
