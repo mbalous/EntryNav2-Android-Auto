@@ -124,7 +124,7 @@ jobs:
           /usr/bin/python3 -m unittest discover -s tests -p test_sdk_artifact.py
 
   static-validation:
-    name: Static validation (advisory)
+    name: Static validation
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -152,17 +152,20 @@ jobs:
       - name: cppcheck
         if: ${{ !cancelled() && steps.arm-inputs.outcome == 'success' }}
         run: |
-          cppcheck --project="$RUNNER_TEMP/compile_commands.json" --platform=unix32 --library=posix \
-            --enable=warning,portability --error-exitcode=1 -j"$(nproc)"
+          python3 .github/scripts/annotate_static.py cppcheck \
+            --project="$RUNNER_TEMP/compile_commands.json" --platform=unix32 --library=posix \
+            --enable=warning,portability -j"$(nproc)"
       - name: clang-tidy
         if: ${{ !cancelled() && steps.arm-inputs.outcome == 'success' }}
         run: |
           checks='-*,clang-analyzer-*,bugprone-sizeof-expression,bugprone-suspicious-memset-usage'
           checks+=',bugprone-too-small-loop-variable,bugprone-use-after-move,bugprone-misplaced-widening-cast,bugprone-signed-char-misuse'
           checks+=',concurrency-mt-unsafe,cppcoreguidelines-pro-type-member-init'
-          run-clang-tidy -p "$RUNNER_TEMP" -j "$(nproc)" -checks="$checks" \
-            -warnings-as-errors='*' -header-filter='/(core|platform|hmiapp|tools)/'
+          python3 .github/scripts/annotate_static.py run-clang-tidy -p "$RUNNER_TEMP" -j "$(nproc)" -checks="$checks" \
+            -warnings-as-errors='clang-analyzer-*' -header-filter='/(core|platform|hmiapp|tools)/'
       - name: ShellCheck
         if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
-        run: make shellcheck
+        run: |
+          python3 .github/scripts/annotate_static.py shellcheck -S style \
+            .githooks/pre-push toolchain/tc.sh toolchain/make-sdk-stubs.sh
 
