@@ -271,7 +271,8 @@ private:
     Startup startup_;
     bool wired_;
     uint64_t stageSince_;
-    uint64_t wiredActivity_, wiredPingAt_, wiredPingToken_;
+    uint64_t wiredActivity_, wiredPingAt_;
+    bool wiredPingPending_;
     unsigned requestedMinor_, wiredOpeningMinor_;
     Message openingReply_;
     // Session thread only.

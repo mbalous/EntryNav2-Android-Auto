@@ -1257,9 +1257,15 @@ std::string wiredStartup(int fallbackMinor) {
                         if (!phone.headUnitPing(false)) {
                             failure = "answering the previous ping did not allow a fresh probe";
                         } else {
-                            clock.advance(3000);
-                            if (!waitEnded(session) || session.endReason() != aa::AASession::End::Silent) {
-                                failure = "unanswered probe did not retire the idle link";
+                            phone.settle();  // Authenticated traffic, but no reply to the head unit's probe.
+                            clock.advance(2000);
+                            if (!phone.headUnitPing(false)) {
+                                failure = "resumed encrypted traffic did not retire the idle probe";
+                            } else {
+                                clock.advance(3000);
+                                if (!waitEnded(session) || session.endReason() != aa::AASession::End::Silent) {
+                                    failure = "unanswered probe did not retire the idle link";
+                                }
                             }
                         }
                     }
@@ -1274,8 +1280,9 @@ std::string wiredStartup(int fallbackMinor) {
 
 std::string ambiguousWiredReply() {
     std::vector<std::string> log;
-    TestClock clock;
-    aa::AASession session(TestClock::now, &clock);
+    fake::SessionClock clock;
+    aa::AASession session;
+    clock.attach(session);
     int fds[2];
     if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, fds) != 0) {
         return "socketpair";
@@ -1296,7 +1303,7 @@ std::string ambiguousWiredReply() {
             if (poll(&p, 1, 150) != 0) {
                 failure = "ambiguous reply caused a response before the deadline";
             }
-            clock.ms += 5000;
+            clock.advance(5000);
             if (!waitEnded(session) || session.endReason() != aa::AASession::End::Lower16 ||
                 session.projectionReady()) {
                 failure = "indistinguishable duplicate did not request a fresh lower-version link";

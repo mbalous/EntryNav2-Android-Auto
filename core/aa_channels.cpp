@@ -141,17 +141,11 @@ bool AASession::onControl(uint16_t id, const Message& message) {
         case msg::kPingRequest:
             onPing(message);
             break;
-        case msg::kPingResponse: {
-            uint64_t token = 0;
-            if (wired_ && wiredPingToken_ && pb::findVarint(bodyOf(message), bodySize(message), 1, token) &&
-                token == wiredPingToken_) {
-                wiredPingToken_ = 0;
-            }
+        case msg::kPingResponse:
             if (pingAnswers_++ < kPingsLogged || pingAnswers_ % kPingsLogEvery == 0) {
                 printf("[AASession] >>> PingResponse %u to ours\n", pingAnswers_);
             }
             break;
-        }
         default:
             printf("[AASession] Control Message RX: ID=0x%04X, Len=%u\n", id, static_cast<unsigned>(message.size()));
             break;

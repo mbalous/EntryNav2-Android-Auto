@@ -116,6 +116,14 @@ void slowSession() {
     CHECK(link.sessionReads(all.size()) == all && !link.bridge->finished());
 }
 
+void continuousReadsDoNotStarveWrites() {
+    Link link;
+    link.phone.set(&fake::Phone::emptyReads, true);
+    CHECK(fake::within(2000, [&]() { return link.phone.count(&fake::Phone::submissions) >= 5; }));
+    link.sessionSends(frame(100, 0x11));
+    CHECK(fake::within(2000, [&]() { return link.phone.received().size() == 1; }));
+}
+
 void checkDisconnected(Link& link) {
     CHECK(link.sessionSeesEnd());
     CHECK(link.finished());
@@ -239,6 +247,7 @@ int main() {
     toThePhone();
     fromThePhone();
     slowSession();
+    continuousReadsDoNotStarveWrites();
     unplugBeforeSubmission();
     phoneUnplugged();
     phoneUnpluggedAfterData();
