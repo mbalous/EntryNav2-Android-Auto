@@ -12,14 +12,16 @@ No dongle, no BMW file replaced, and updates from a USB stick.
 [![Downloads](https://img.shields.io/github/downloads/Jiraiya43/EntryNav2-Android-Auto/total?color=success)](https://github.com/Jiraiya43/EntryNav2-Android-Auto/releases)
 [![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-blue)](LICENSE.md)
 
-[Quick start](#quick-start) · [Compatible cars](#compatible-cars) · [Installation guide](docs/INSTALLATION.en.md) ·
-[FAQ](#faq) · [Changelog](CHANGELOG.en.md)
+English · [Français](README.fr.md)
+
+[Quick start](#quick-start) · [Compatible cars](#compatible-cars) · [Installation guide](docs/INSTALLATION.md) ·
+[FAQ](#faq) · [Changelog](CHANGELOG.md)
 
 </div>
 
 > [!WARNING]
 > This is experimental software that writes to your car's head unit. It is developed on **one car**; owners of about
-> twenty others report what they saw ([list](docs/COMPATIBILITE.md), in French), and nothing guarantees that it works on
+> twenty others report what they saw ([list](docs/COMPATIBILITY.md)), and nothing guarantees that it works on
 > yours. Read [Status](#status) and the [disclaimer](#licence-and-disclaimer) first. It is not affiliated with BMW or
 > Google.
 
@@ -32,7 +34,7 @@ No dongle, no BMW file replaced, and updates from a USB stick.
 **📶 Wireless or USB**<br>
 The phone pairs over Bluetooth, then joins the car's own Wi-Fi, the one CarPlay uses. Phones without wireless Android
 Auto use a USB cable (experimental, off by default): a box in the menu picks the cable or wireless, nothing is
-guessed. [Setup and limits](docs/USB.md) (in French).
+guessed. [Setup and limits](docs/USB.md).
 
 </td>
 <td width="50%" valign="top">
@@ -49,7 +51,7 @@ wheel voice button stays with iDrive.
 
 **🧭 Guidance in the cluster and head-up display**<br>
 Arrow, distance, street name and roundabout exit on G-series cars; F-series cars are being tried
-([compatibility](docs/COMPATIBILITE.md#flèches-sur-le-compteur-des-série-f)). The car's GPS is sent to the phone, with
+([compatibility](docs/COMPATIBILITY.md#arrows-on-the-f-series-cluster)). The car's GPS is sent to the phone, with
 a fallback to the phone's own.
 
 </td>
@@ -58,7 +60,7 @@ a fallback to the phone's own.
 **🔄 Updates from a USB stick**<br>
 After the first installation over SSH, newer versions install from a USB stick through the Android Auto menu, without
 a PC (from 0.13.0-rc.10). Only an archive signed by the project is accepted
-([updating](docs/INSTALLATION.en.md#from-a-usb-stick-without-a-pc)).
+([updating](docs/INSTALLATION.md#from-a-usb-stick-without-a-pc)).
 
 </td>
 </tr>
@@ -85,7 +87,7 @@ switches the app off if iDrive crashes several times in a row after loading it.
 1. **Check your car.** It needs an EntryNav2 head unit, a 1280×480, 800×480 or 1440×540 screen, and the root
    password; see [Requirements](#requirements).
 2. **Download** the latest archive from [Releases](https://github.com/Jiraiya43/EntryNav2-Android-Auto/releases).
-3. **Install once over SSH**, following the [installation guide](docs/INSTALLATION.en.md). Its step 2 checks the car
+3. **Install once over SSH**, following the [installation guide](docs/INSTALLATION.md). Its step 2 checks the car
    without writing anything.
 4. **Start**: on iDrive, *Media*, *Android Auto*, *Start Android Auto*, then accept the car on the phone.
 5. **Update later from a USB stick**: copy the new archive onto it, then *Update from USB stick* in the menu.
@@ -100,8 +102,8 @@ switches the app off if iDrive crashes several times in a row after loading it.
 | Next | 1.0: the [roadmap](ROADMAP.md) says what is left |
 
 Every change is tested on a PC, and the ARM programs run under QEMU against the car's own libraries. Only a car test
-counts as proof: [CHANGELOG.en.md](CHANGELOG.en.md) says for each version whether it was tried in a car or only tested
-on a PC. The [French changelog](CHANGELOG.md) is the authoritative version.
+counts as proof: the [changelog](CHANGELOG.md) says for each version whether it was tried in a car or only tested on a
+PC.
 
 ## Compatible cars
 
@@ -110,11 +112,11 @@ Reported working by their owners, wireless, over USB or both:
 | | Models |
 |---|---|
 | **G series** | 3 Series G20 and G21, 5 Series G30, X3 G01 |
-| **F series** | 1 Series F20, F21, F40 and F52; 2 Series F22, F44 and F45; M2 F87; 3 Series F30; X1 F48 and F49; X2 F39 |
+| **F series** | 1 Series F20, F21, F40 and F52; 2 Series F22, F44 and F45; M2 F87; 3 Series F30; 4 Series F36; X1 F48 and F49; X2 F39 |
 | **i and MINI** | i3; MINI Clubman F54, MINI F56 and F57 |
 
 Each car, with its iDrive software, screen, link and the version tried, is in
-[docs/COMPATIBILITE.md](docs/COMPATIBILITE.md#voitures-essayées) (in French). Not listed? The check of the
+[docs/COMPATIBILITY.md](docs/COMPATIBILITY.md#cars-tried). Not listed? The check of the
 installation's step 2 changes nothing on the car, and a
 [compatibility report](https://github.com/Jiraiya43/EntryNav2-Android-Auto/issues/new/choose) with its result helps
 the most.
@@ -122,7 +124,7 @@ the most.
 ## Requirements
 
 - A BMW or MINI with an **EntryNav2** head unit (called *EntryEVO* inside its system), with a **1280×480**, **800×480**
-  or **1440×540** screen ([screens](docs/COMPATIBILITE.md#autres-tailles-décran)). Wireless needs the unit's
+  or **1440×540** screen ([screens](docs/COMPATIBILITY.md#other-screen-sizes)). Wireless needs the unit's
   **CarPlay Wi-Fi**; without it, a [USB cable](docs/USB.md) works too.
   NBT Evo, ID7 and MGU units run other systems: this project cannot run on them.
 - For the first installation, a PC with an SSH client (Windows 10/11, Linux or macOS) and an **ENET cable** (OBD to
@@ -133,7 +135,7 @@ the most.
 ## Installing
 
 Installation is a short manual procedure over SSH, described step by step in
-[docs/INSTALLATION.en.md](docs/INSTALLATION.en.md) ([French](docs/INSTALLATION.md)):
+[docs/INSTALLATION.md](docs/INSTALLATION.md) ([French](docs/INSTALLATION.fr.md)):
 
 1. Download `entrynav2-android-auto-<version>-armhf.tar` from [Releases](https://github.com/Jiraiya43/EntryNav2-Android-Auto/releases) and check
    its SHA-256.
@@ -147,7 +149,7 @@ Installation is a short manual procedure over SSH, described step by step in
 After that, newer versions install without a PC: the archive copied as is onto a USB stick, then *Update from USB
 stick* in the Android Auto menu. Only an archive signed by the project is accepted, everything is checked before
 anything is written, and an update cut by a power failure is finished by the next one
-([updating](docs/INSTALLATION.en.md#updating)).
+([updating](docs/INSTALLATION.md#updating)).
 
 Settings and logs live in `/var/local/data/AA` ([docs/MAINTENANCE.md](docs/MAINTENANCE.md)). Uninstalling removes the two
 folders.
@@ -262,7 +264,7 @@ python3 -I tests/run_qemu.py                            # ARM tests under QEMU w
 make verify_binary verify_wireless                      # record the programs that passed
 ```
 
-For release signing and publishing, see [CONTRIBUTING.md](CONTRIBUTING.md#publier-une-version).
+For release signing and publishing, see [CONTRIBUTING.md](CONTRIBUTING.md#releasing-a-version).
 
 For an **opt-in build without a car system**, build the base image above, then:
 
@@ -290,7 +292,7 @@ hmiapp/      the iDrive app loaded by HmiMain3D
 tools/       supervisor, release packaging and checks
 tests/       PC tests and ARM tests under QEMU
 toolchain/   Docker image of the cross compiler
-docs/        documentation (French; the installation guide also in English)
+docs/        documentation (the installation guide also in French)
 ```
 
 ## Contributing

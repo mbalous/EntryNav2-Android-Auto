@@ -34,6 +34,8 @@ const uint64_t kPingEveryMs = 1000;
 // slow Wi-Fi. The head unit takes one connection at a time; a peer that keeps it busy with frames (an empty one resets
 // the silence above) without ever finishing TLS would keep the phone out for good.
 const uint64_t kTlsDeadlineMs = 10000;
+// The longest wait on the phone's socket before the clock is read again, when nothing wakes the session thread.
+const int kLookMs = 1000;
 const unsigned kOwnPingsLogged = 5;  // then one in kOwnPingsLogEvery
 const unsigned kOwnPingsLogEvery = 300;
 const unsigned kFramesLoggedFirst = 40;  // per channel, then one frame in kFramesLoggedEvery
@@ -69,12 +71,11 @@ void printHead(const Message& message) {
 
 }  // namespace
 
-AASession::AASession(Clock clock, void* clockData)
+AASession::AASession()
     : socket_(-1),
       running_(false),
       thread_(0),
-      clock_(clock),
-      clockData_(clockData),
+      lookMs_(kLookMs),
       vehicleFile_(nullptr),
       softwareVersion_(nullptr),
       carMake_(nullptr),
@@ -135,6 +136,20 @@ void AASession::setMicRequestCallback(MicRequestCallback cb, void* user_data) {
 void AASession::setNavStatusCallback(NavStatusCallback cb, void* user_data) {
     navigation_.fn = cb;
     navigation_.user = user_data;
+}
+
+void AASession::setClock(MonotonicClock clock, void* user_data, int lookMs) {
+    clock_.fn = clock;
+    clock_.user = user_data;
+    lookMs_ = clock && lookMs > 0 ? lookMs : kLookMs;
+}
+
+uint64_t AASession::nowUs() const {
+    return clock_.fn ? clock_.fn(clock_.user) : monotonicUs();
+}
+
+uint64_t AASession::nowMs() const {
+    return clock_.fn ? clock_.fn(clock_.user) / 1000 : locationClockMs();
 }
 
 void AASession::postTouchEvent(const TouchEventOut& ev) {
@@ -392,7 +407,7 @@ bool AASession::receiveExactly(uint8_t* to, size_t size) {
             fds[1].revents = 0;
             nfds = 2;
         }
-        const int ready = poll(fds, nfds, 1000);
+        const int ready = poll(fds, nfds, lookMs_);
         if (ready < 0) {
             if (errno == EINTR) {
                 continue;
@@ -520,7 +535,7 @@ bool AASession::askPhone(uint64_t silentMs) {
     if (!tls_.established()) {
         return false;
     }
-    const bool sent = sendSealed(channel::kControl, message::pingRequest(monotonicUs()));
+    const bool sent = sendSealed(channel::kControl, message::pingRequest(nowUs()));
     ++pingsAsked_;
     if (!sent || pingsAsked_ <= kOwnPingsLogged || pingsAsked_ % kOwnPingsLogEvery == 0) {
         printf("[AASession] phone silent for %u ms: PingRequest %u of ours %s\n", static_cast<unsigned>(silentMs),
@@ -691,7 +706,7 @@ void AASession::sendCarInput() {
         printf("[AASession] location -> phone: SEND FAILED\n");
     }
     for (size_t i = 0; i < batch.microphone.size(); ++i) {
-        if (!sendSealed(channel::kMicrophone, message::micData(monotonicUs(), batch.microphone[i]))) {
+        if (!sendSealed(channel::kMicrophone, message::micData(nowUs(), batch.microphone[i]))) {
             printf("[AASession] mic -> phone: SEND FAILED\n");
             break;
         }
@@ -714,8 +729,8 @@ void AASession::sendCarInput() {
     }
     for (size_t i = 0; i < batch.keys.size(); ++i) {
         const CarKey& key = batch.keys[i];
-        const Message event = key.rotary ? message::rotaryEvent(monotonicUs(), key.keycode, key.delta)
-                                         : message::keyEvent(monotonicUs(), key.keycode, key.down);
+        const Message event = key.rotary ? message::rotaryEvent(nowUs(), key.keycode, key.delta)
+                                         : message::keyEvent(nowUs(), key.keycode, key.down);
         const bool sent = sendSealed(channel::kInput, event);
         if (!sent || keysLogged_++ < kKeysLogged) {
             if (key.rotary) {
@@ -732,7 +747,7 @@ void AASession::sendCarInput() {
     }
     for (size_t i = 0; i < batch.touches.size(); ++i) {
         const TouchEventOut& touch = batch.touches[i];
-        const bool sent = sendSealed(channel::kInput, message::touchEvent(monotonicUs(), touch));
+        const bool sent = sendSealed(channel::kInput, message::touchEvent(nowUs(), touch));
         if (touch.action != kTouchMove || movesLogged_ < kMovesLogged) {
             if (touch.action == kTouchMove) {
                 ++movesLogged_;
@@ -747,7 +762,7 @@ void AASession::sendCarInput() {
 }
 
 bool AASession::sendLocation() {
-    const std::vector<std::vector<uint8_t>> messages = inbox_.takeLocation(locationClockMs());
+    const std::vector<std::vector<uint8_t>> messages = inbox_.takeLocation(nowMs());
     for (size_t i = 0; i < messages.size(); ++i) {
         if (!sendSealed(channel::kSensors, messages[i])) {
             return false;
