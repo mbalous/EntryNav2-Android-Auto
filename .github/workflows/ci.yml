@@ -152,20 +152,22 @@ jobs:
       - name: cppcheck
         if: ${{ !cancelled() && steps.arm-inputs.outcome == 'success' }}
         run: |
-          python3 .github/scripts/annotate_static.py cppcheck \
-            --project="$RUNNER_TEMP/compile_commands.json" --platform=unix32 --library=posix \
-            --enable=warning,portability -j"$(nproc)"
+          cppcheck --project="$RUNNER_TEMP/compile_commands.json" --platform=unix32 --library=posix \
+            --enable=warning,portability --template='{severity}: {file}:{line}:{column}: {message} [{id}]' \
+            -j"$(nproc)" 2>&1 | awk '{ print } /^(error|internal): / { failed = 1 } END { exit failed }'
       - name: clang-tidy
         if: ${{ !cancelled() && steps.arm-inputs.outcome == 'success' }}
         run: |
           checks='-*,clang-analyzer-*,bugprone-sizeof-expression,bugprone-suspicious-memset-usage'
           checks+=',bugprone-too-small-loop-variable,bugprone-use-after-move,bugprone-misplaced-widening-cast,bugprone-signed-char-misuse'
           checks+=',concurrency-mt-unsafe,cppcoreguidelines-pro-type-member-init'
-          python3 .github/scripts/annotate_static.py run-clang-tidy -p "$RUNNER_TEMP" -j "$(nproc)" -checks="$checks" \
+          run-clang-tidy -p "$RUNNER_TEMP" -j "$(nproc)" -checks="$checks" \
             -warnings-as-errors='clang-analyzer-*' -header-filter='/(core|platform|hmiapp|tools)/'
       - name: ShellCheck
         if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
         run: |
-          python3 .github/scripts/annotate_static.py shellcheck -S style \
-            .githooks/pre-push toolchain/tc.sh toolchain/make-sdk-stubs.sh
+          scripts=(.githooks/pre-push toolchain/tc.sh toolchain/make-sdk-stubs.sh)
+          # Exit 1 means findings; other nonzero exits mean ShellCheck failed to run.
+          shellcheck -S style "${scripts[@]}" || test "$?" -eq 1
+          shellcheck -S error "${scripts[@]}"
 
