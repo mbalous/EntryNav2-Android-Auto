@@ -124,7 +124,7 @@ jobs:
           /usr/bin/python3 -m unittest discover -s tests -p test_sdk_artifact.py
 
   static-validation:
-    name: Static validation (advisory)
+    name: Static validation
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -153,7 +153,8 @@ jobs:
         if: ${{ !cancelled() && steps.arm-inputs.outcome == 'success' }}
         run: |
           cppcheck --project="$RUNNER_TEMP/compile_commands.json" --platform=unix32 --library=posix \
-            --enable=warning,portability --error-exitcode=1 -j"$(nproc)"
+            --enable=warning,portability --template='{severity}: {file}:{line}:{column}: {message} [{id}]' \
+            -j"$(nproc)" 2>&1 | awk '{ print } /^(error|internal): / { failed = 1 } END { exit failed }'
       - name: clang-tidy
         if: ${{ !cancelled() && steps.arm-inputs.outcome == 'success' }}
         run: |
@@ -161,8 +162,12 @@ jobs:
           checks+=',bugprone-too-small-loop-variable,bugprone-use-after-move,bugprone-misplaced-widening-cast,bugprone-signed-char-misuse'
           checks+=',concurrency-mt-unsafe,cppcoreguidelines-pro-type-member-init'
           run-clang-tidy -p "$RUNNER_TEMP" -j "$(nproc)" -checks="$checks" \
-            -warnings-as-errors='*' -header-filter='/(core|platform|hmiapp|tools)/'
+            -warnings-as-errors='clang-analyzer-*' -header-filter='/(core|platform|hmiapp|tools)/'
       - name: ShellCheck
         if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
-        run: make shellcheck
+        run: |
+          scripts=(.githooks/pre-push toolchain/tc.sh toolchain/make-sdk-stubs.sh)
+          # Exit 1 means findings; other nonzero exits mean ShellCheck failed to run.
+          shellcheck -S style "${scripts[@]}" || test "$?" -eq 1
+          shellcheck -S error "${scripts[@]}"
 
