@@ -136,7 +136,8 @@ void deletePluginApp(void* app) {
     }
     void** vt = *reinterpret_cast<void***>(app);
     if (!vt || !vt[1]) {
-        alog("PluginApp: no deleting destructor in the vtable; cannot destroy the app safely");
+        alog("PluginApp: no deleting destructor in the vtable; releasing backing storage only");
+        ::operator delete(app, std::nothrow);
         return;
     }
     reinterpret_cast<void (*)(void*)>(vt[1])(app);  // deleting destructor
