@@ -187,7 +187,7 @@ test-gps-host: run-host-evo-gps
 test-capture-host: run-host-evo-capture
 test-touch-live: run-host-evo-touch-live
 
-.PHONY: run-host-idrive-lookups run-host-update-release run-host-docs run-host-make-db
+.PHONY: run-host-idrive-lookups run-host-update-release run-host-docs run-host-make-db run-host-verify-repo
 run-host-idrive-lookups:
 	python3 tests/test_idrive_lookups.py
 run-host-update-release: $(call host-bin,update-package)
@@ -196,17 +196,18 @@ run-host-docs:
 	python3 tests/test_docs.py
 run-host-make-db:
 	python3 tests/test_make_db.py
+run-host-verify-repo:
+	python3 tests/test_verify_repo.py
 
 test-host: test-parsers test-spp-host test-kombi-host test-gps-host test-capture-host test-usb-host test-media-host \
            test-frame-host test-session-host $(addprefix run-host-,$(HOST_UNITS) $(HOST_ONLY_UNITS)) \
-           run-host-idrive-lookups run-host-update-release run-host-docs run-host-make-db
+           run-host-idrive-lookups run-host-update-release run-host-docs run-host-make-db run-host-verify-repo
 
-# Disabling address randomization avoids GCC ASan startup failures on some kernels; Docker may refuse it.
-NORAND = $(shell setarch $$(uname -m) -R true 2>/dev/null && echo setarch $$(uname -m) -R)
+# Non-PIE test binaries avoid GCC ASan startup collisions without disabling ASLR.
 test-host-sanitizers:
-	+ASAN_OPTIONS=detect_leaks=1:allow_user_segv_handler=1 $(NORAND) $(MAKE) HOST_MODE=sanitized \
+	+ASAN_OPTIONS=detect_leaks=1:allow_user_segv_handler=1 $(MAKE) HOST_MODE=sanitized \
 	    test-frame-host test-session-host test-parsers test-usb-host test-capture-host test-media-host \
 	    test-kombi-core-host test-unit-sanitizers \
-	    HOST_FLAGS="$(HOST_FLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer"
+	    HOST_FLAGS="$(HOST_FLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -no-pie"
 
 test-unit-sanitizers: $(addprefix run-host-,$(HOST_UNITS) evo-gps)
