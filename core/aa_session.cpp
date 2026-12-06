@@ -89,7 +89,7 @@ AASession::AASession(Clock clock, void* clockData)
       stageSince_(0),
       wiredActivity_(0),
       wiredPingAt_(0),
-      wiredPingToken_(0),
+      wiredPingPending_(false),
       requestedMinor_(0),
       wiredOpeningMinor_(0),
       lastReceivedMs_(0),
@@ -273,7 +273,8 @@ bool AASession::start(int client_fd, bool wired, unsigned wiredOpeningMinor) {
     wiredOpeningMinor_ = wiredOpeningMinor;
     startup_ = Startup::Version;
     openingReply_.clear();
-    wiredActivity_ = wiredPingAt_ = wiredPingToken_ = 0;
+    wiredActivity_ = wiredPingAt_ = 0;
+    wiredPingPending_ = false;
     discoveryReady_ = false;
     endReason_ = End::None;
     rxBuf_.resize(kRxBufferSize);
@@ -450,14 +451,14 @@ bool AASession::receiveExactly(uint8_t* to, size_t size) {
         }
         if (wired_ && !settingUp) {
             const uint64_t now = nowMs();
-            if (wiredPingToken_ && now - wiredPingAt_ >= kSilenceMs - kPingAfterMs) {
+            if (wiredPingPending_ && now - wiredPingAt_ >= kSilenceMs - kPingAfterMs) {
                 endReason_ = End::Silent;
                 return false;
             }
-            if (!wiredPingToken_ && now - wiredActivity_ >= kPingAfterMs) {
-                wiredPingToken_ = monotonicUs() | 1;
+            if (!wiredPingPending_ && now - wiredActivity_ >= kPingAfterMs) {
+                wiredPingPending_ = true;
                 wiredPingAt_ = now;
-                if (!sendSealed(channel::kControl, message::pingRequest(wiredPingToken_))) {
+                if (!sendSealed(channel::kControl, message::pingRequest(monotonicUs() | 1))) {
                     return false;
                 }
             }
@@ -774,6 +775,7 @@ AASession::Received AASession::receive(uint8_t& channel, Message& wire, Message&
     }
     if (wired_ && encrypted) {
         wiredActivity_ = nowMs();
+        wiredPingPending_ = false;
         if (startup_ == Startup::Discovery &&
             (channel != channel::kControl ||
              (messageId(message) != msg::kDiscoveryRequest && messageId(message) != msg::kPingRequest &&
