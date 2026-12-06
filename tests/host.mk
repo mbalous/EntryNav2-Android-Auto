@@ -65,7 +65,7 @@ $(eval $(call host-test,media-recall,platform/evo_knob.cpp platform/vmost_client
 $(eval $(call host-test,kombi-phone,platform/kombi_phone.cpp))
 $(eval $(call host-test,kombi-display,platform/kombi_display.cpp platform/kombi_phone.cpp))
 $(eval $(call host-test,kombi-graph,platform/kombi_graph.cpp platform/kombi_someip.cpp))
-$(foreach test,guide client nav golden most,$(eval $(call host-test,kombi-$(test),$(KOMBI_SRC))))
+$(foreach test,guide client nav golden most offer,$(eval $(call host-test,kombi-$(test),$(KOMBI_SRC))))
 $(eval $(call host-test,bmw-guidance,platform/evo_bmw_guidance.cpp,dbus,$$(HOST_DBUS_LIBS)))
 $(eval $(call host-test,usb-accessory,platform/usb_accessory.cpp))
 $(eval $(call host-test,usb-bridge,platform/usb_bridge.cpp core/aa_frame.cpp))
@@ -161,7 +161,8 @@ HOST_UNITS = evo-elf evo-input evo-control peek-timing volume-state volume-pill 
              phone-audio-recall log-profile kept-log log-copy update-package update-install update-flow pb aa-messages \
              tcp-server wifi-link wireless-phone wireless-listen crash-handler fd-hygiene security-fs evo-reboot
 HOST_ONLY_UNITS = spp-snapshot supervisor evo-ilm video-presentation evo-wlan evo-mic no-inherit
-HOST_KOMBI_UNITS = kombi-phone kombi-display kombi-graph kombi-guide kombi-client kombi-nav kombi-golden kombi-most
+HOST_KOMBI_UNITS = kombi-phone kombi-display kombi-graph kombi-guide kombi-client kombi-nav kombi-golden kombi-most \
+                   kombi-offer
 HOST_USB_UNITS = usb-accessory usb-bridge usb-loop
 HOST_RUNS = $(HOST_UNITS) $(HOST_ONLY_UNITS) $(HOST_KOMBI_UNITS) $(HOST_USB_UNITS) \
             aa-frame session-phone parsers alps-spp bmw-guidance media-recall evo-gps evo-capture evo-touch-live

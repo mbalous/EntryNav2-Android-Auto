@@ -31,6 +31,7 @@
 #include <vector>
 
 #include "aa_session.hpp"
+#include "session_clock.hpp"
 
 namespace {
 
@@ -437,16 +438,24 @@ public:
             }
         } while (channel != 0 || message != answer);
     }
-    // Version exchange, then TLS as the server, up to the head unit's AuthComplete. `tail` follows the phone's last
-    // flight in the same message, sent in two fragments when it no longer fits one frame.
-    void handshake(const Bytes& tail = Bytes()) {
+    // Version exchange, then TLS as the server, up to the head unit's AuthComplete.
+    void handshake() {
+        if (flights(Bytes())) {
+            uint8_t channel = 0, flags = 0;
+            Bytes message;
+            receive(channel, flags, message);  // AuthComplete
+        }
+    }
+    // Version exchange, then the phone's two TLS flights. `tail` follows the last one in the same message, sent in two
+    // fragments when it no longer fits one frame. False when a flight of the head unit was missing or too short.
+    bool flights(const Bytes& tail) {
         uint8_t channel = 0, flags = 0;
         Bytes message;
         receive(channel, flags, message);  // VersionRequest
         send(0, kPlain, bytes({0x00, 0x02, 0x00, 0x01, 0x00, 0x06, 0x00, 0x00}));
         for (int flight = 0; flight < 2 && !lost_; ++flight) {
             if (receive(channel, flags, message) <= 0 || message.size() < 3) {
-                return;
+                return false;
             }
             const Bytes answer = bytes({0x00, 0x03}) + tls_.step(Bytes(message.begin() + 2, message.end())) +
                                  (flight == 1 ? tail : Bytes());
@@ -457,7 +466,7 @@ public:
                 piece(0, 0x02, Bytes(answer.begin() + 0xffff, answer.end()));
             }
         }
-        receive(channel, flags, message);  // AuthComplete
+        return true;
     }
     // Version exchange, then `records` as the phone's answer to the head unit's ClientHello.
     void answerHello(const Bytes& records) {
@@ -487,17 +496,38 @@ public:
         }
     }
     void setQuiet(bool quiet) { quiet_ = quiet; }
-    bool headUnitPing(bool answer) {
-        uint8_t channel = 0, flags = 0;
-        Bytes message;
-        if (receive(channel, flags, message) <= 0 || channel != 0 || flags != kSealed || message.size() <= 2 ||
-            message[0] != 0x00 || message[1] != 0x0b) {
-            return false;
+    // The phone says nothing of its own for ms milliseconds of the session's clock, moved 500 ms at a time, and counts
+    // the head unit's encrypted pings, answering each with the same timestamp when asked to: the session takes the
+    // answer in before the clock moves on. Stops early when the head unit closes.
+    int headUnitPings(fake::SessionClock& clock, const aa::AASession& session, int ms, bool answer) {
+        const int kStepMs = 500;
+        int asked = 0;
+        for (int passed = 0; passed < ms && !lost_; passed += kStepMs) {
+            clock.advance(kStepMs);
+            clock.seen(session);
+            bool answered = false;
+            pollfd pfd = {fd_, POLLIN, 0};
+            // What the head unit sent at that time is in the socket; once it ended, the socket closes right after.
+            while (!lost_ && poll(&pfd, 1, session.isActive() ? 0 : kWaitMs) > 0) {
+                uint8_t channel = 0, flags = 0;
+                Bytes message;
+                if (receive(channel, flags, message) <= 0) {
+                    break;
+                }
+                if (channel == 0 && flags == kSealed && message.size() > 2 && message[0] == 0x00 &&
+                    message[1] == 0x0b) {
+                    ++asked;
+                    if (answer) {
+                        send(0, kSealed, bytes({0x00, 0x0c}) + Bytes(message.begin() + 2, message.end()));
+                        answered = true;
+                    }
+                }
+            }
+            if (answered) {
+                clock.seen(session);
+            }
         }
-        if (answer) {
-            send(0, kSealed, bytes({0x00, 0x0c}) + Bytes(message.begin() + 2, message.end()));
-        }
-        return true;
+        return asked;
     }
     bool lost() const { return lost_; }
 
@@ -579,39 +609,20 @@ private:
     bool lost_;  // the head unit closed or went silent: later steps record nothing more
 };
 
-struct TestClock {
-    std::atomic<unsigned> ms, reads;
-    TestClock() : ms(1), reads(0) {}
-    static uint64_t now(void* data) {
-        TestClock& clock = *static_cast<TestClock*>(data);
-        const unsigned value = clock.ms;
-        ++clock.reads;
-        return value;
-    }
-    // After the phone's round trip, let the session start measuring its next read before moving time.
-    bool nextRead(aa::AASession& session) const {
-        const unsigned before = reads;
-        session.postKeyframeRequest();  // wakes the receive loop; no video is set up in the silence test
-        const long long until = monotonicMs() + kWaitMs;
-        while (reads - before < 2 && monotonicMs() < until) {
-            usleep(1000);
-        }
-        return reads - before >= 2;
-    }
-};
-
-// One session on a fresh socketpair, the phone end for the test.
+// One session on a fresh socketpair, the phone end for the test; on the test's clock when one is given.
 struct Link {
     aa::AASession session;
     int phoneFd;
-    explicit Link(bool touch = true, TestClock* clock = nullptr)
-        : session(clock ? TestClock::now : nullptr, clock), phoneFd(-1) {
+    explicit Link(bool touch = true, fake::SessionClock* clock = nullptr) : phoneFd(-1) {
         int fds[2];
         if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0) {
             fprintf(stderr, "FAIL socketpair\n");
             exit(1);
         }
         watch(session, touch);
+        if (clock) {
+            clock->attach(session);
+        }
         phoneFd = fds[1];
         if (!session.start(fds[0])) {
             fprintf(stderr, "FAIL session start\n");
@@ -1134,44 +1145,26 @@ std::string audioFocusProtobuf() {
 }
 
 // A phone that stops speaking by itself (iDrive has the screen, no music) keeps its session as long as it answers the
-// head unit's pings; one that answers nothing loses it at the 5 s silence limit, pings or not.
+// head unit's pings; one that answers nothing loses it within the 5 s silence limit, pings or not. Run on the session's
+// clock, which the test moves, so it is checked here and kept out of the golden. An empty verdict: passed.
 std::string quietPhone() {
     std::vector<std::string> log;
-    TestClock clock;
+    fake::SessionClock clock;
     Link link(true, &clock);
     Phone phone(link.phoneFd, log);
     phone.handshake();
     phone.discover();
-    link.session.takeLongestSilenceMs();
-    for (unsigned i = 0; i < 3; ++i) {
-        if (phone.lost() || !clock.nextRead(link.session)) {
-            return "answering phone: session did not keep reading";
-        }
-        clock.ms += 2000;
-        if (!phone.headUnitPing(true)) {
-            return "answering phone: expected a head-unit ping";
-        }
-        const long long until = monotonicMs() + kWaitMs;
-        while (link.session.takeLongestSilenceMs() < 2000) {
-            if (monotonicMs() >= until) {
-                return "answering phone: the head unit did not receive the ping response";
-            }
-            usleep(1000);
-        }
+    // Without pings, the session would end after 5 s.
+    const int answered = phone.headUnitPings(clock, link.session, 8000, true);
+    if (!link.session.isActive() || phone.lost() || answered < 3) {
+        return format("answering phone: session active=%d, %d pings in 8 s", link.session.isActive() ? 1 : 0, answered);
     }
-    if (phone.lost() || !clock.nextRead(link.session)) {
-        return "answering phone: session ended after 6 s";
-    }
-    for (unsigned step : {2000u, 1000u, 1999u}) {
-        clock.ms += step;
-        if (!phone.headUnitPing(false)) {
-            return "silent phone: expected a head-unit ping before 5 s";
-        }
-    }
-    ++clock.ms;
-    phone.untilClosed();
-    if (!phone.lost() || !waitEnded(link.session)) {
-        return "silent phone: session did not close at 5 s";
+    const long long since = static_cast<long long>(clock.nowMs());
+    const int ignored = phone.headUnitPings(clock, link.session, 9000, false);
+    const long long lasted = static_cast<long long>(clock.nowMs()) - since;
+    // The last answer came up to 2 s before; the clock moves 500 ms at a time.
+    if (!phone.lost() || !waitEnded(link.session) || ignored < 2 || lasted < 2500 || lasted > 7500) {
+        return format("silent phone: closed=%d, %d pings, ended after %lld ms", phone.lost() ? 1 : 0, ignored, lasted);
     }
     return std::string();
 }
@@ -1274,11 +1267,13 @@ std::string handshakeFailures() {
         }
     }
     {
+        // Nothing more comes from the phone: the session's silence limit ends it, on its clock, which the test moves.
         std::vector<std::string> log;
-        Link link;
+        fake::SessionClock clock;
+        Link link(true, &clock);
         Phone phone(link.phoneFd, log);
-        phone.handshake(Bytes(70 * 1024, 0));
-        phone.settle();
+        phone.flights(Bytes(70 * 1024, 0));
+        phone.headUnitPings(clock, link.session, 9000, false);  // what the head unit sends, until it closes
         if (linesStarting(log, "hu ch=0 fl=03 0004") != 0 || !waitEnded(link.session)) {
             return format("70 KiB after the last flight: AuthComplete sent=%u, active=%d",
                           static_cast<unsigned>(linesStarting(log, "hu ch=0 fl=03 0004")),
@@ -1311,16 +1306,20 @@ std::string closedAfterMessage() {
     return std::string();
 }
 
-// A peer that keeps sending pings without doing TLS loses the connection at 10 s, despite not going silent.
-// The session is reused after a complete handshake: that phone's TLS must not count for the new connection.
+// A peer that keeps the head unit's only connection busy with an empty frame every second, never doing TLS, loses it
+// 10 s after it connected; the silence limit alone would never end it. Here on a session object that ran a whole
+// handshake with a phone before, as the service's one session does from phone to phone: that phone's TLS must not
+// count for this connection. Run on the session's clock, which the test moves, kept out of the golden. An empty
+// verdict: passed.
 std::string tlsDeadline() {
     int first[2], second[2];
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, first) != 0 || socketpair(AF_UNIX, SOCK_STREAM, 0, second) != 0) {
         return "socketpair";
     }
-    TestClock clock;
-    aa::AASession session(TestClock::now, &clock);
+    aa::AASession session;
     watch(session, true);
+    fake::SessionClock clock;
+    clock.attach(session);
     std::string verdict;
     if (!session.start(first[0])) {
         verdict = "first session start";
@@ -1333,24 +1332,24 @@ std::string tlsDeadline() {
             verdict = "the first phone did not get through TLS";
         }
     }
+    long long lasted = -1;
     if (verdict.empty() && !session.start(second[0])) {
         verdict = "second session start";
     } else if (verdict.empty()) {
-        std::vector<std::string> log;
-        Phone phone(second[1], log);
-        phone.settle();
-        for (unsigned step : {4000u, 4000u, 1999u}) {
-            clock.ms += step;
-            phone.settle();
-            if (phone.lost()) {
-                verdict = "a peer without TLS lost the connection before 10 s";
+        const uint8_t empty[] = {0x00, 0x03, 0x00, 0x00};  // a whole frame of no bytes on the control channel
+        clock.seen(session);                               // the connection came at this time
+        const long long since = static_cast<long long>(clock.nowMs());
+        while (session.isActive() && static_cast<long long>(clock.nowMs()) - since < 14000) {
+            if (write(second[1], empty, sizeof(empty)) != static_cast<ssize_t>(sizeof(empty))) {
                 break;
             }
+            clock.advance(1000);
+            clock.seen(session);
         }
-        ++clock.ms;
-        phone.settle();
-        if (verdict.empty() && (!phone.lost() || !waitEnded(session))) {
-            verdict = "a peer without TLS kept the connection at 10 s";
+        lasted = static_cast<long long>(clock.nowMs()) - since;
+        if (session.isActive() || lasted < 9500 || lasted > 12500) {
+            verdict = format("a peer without TLS kept the connection for %lld ms (active=%d), want about 10 s", lasted,
+                             session.isActive() ? 1 : 0);
         }
     }
     session.stop();
@@ -1500,10 +1499,11 @@ std::string focusTrail(const std::vector<std::string>& log, size_t from) {
     return trail;
 }
 
-// A frame the decoder lost: no request during the video's first 5 s, then the focus off and on, once in 10 s.
+// A frame the decoder lost: no request during the video's first 5 s, then the focus off and on, once in 10 s. On the
+// session's clock, which the test moves.
 std::string keyframeAfterLoss() {
     std::vector<std::string> log;
-    TestClock clock;
+    fake::SessionClock clock;
     Link link(true, &clock);
     Phone phone(link.phoneFd, log);
     phone.handshake();
@@ -1511,14 +1511,16 @@ std::string keyframeAfterLoss() {
     phone.send(6, kSealedCtl, bytes({0x00, 0x07, 0x08, 0x00, 0x10, 0x06}));
     phone.send(6, kSealed, bytes({0x80, 0x00, 0x08, 0x03}));  // video setup: FOCUSED at once
     phone.settle();
-    clock.ms += 4999;
     size_t from = log.size();
     link.session.postKeyframeRequest();
     phone.settle();
     if (!focusTrail(log, from).empty()) {
         return "a keyframe was asked during the video's first seconds: " + focusTrail(log, from);
     }
-    ++clock.ms;
+    for (int i = 0; i < 13; ++i) {  // 5.2 s go by, the phone speaking: its pings keep the session
+        clock.advance(400);
+        phone.settle();
+    }
     from = log.size();
     link.session.postKeyframeRequest();
     phone.settle();

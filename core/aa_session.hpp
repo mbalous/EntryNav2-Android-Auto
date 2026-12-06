@@ -35,11 +35,12 @@ using VideoFocusCallback = void (*)(bool, uint32_t, void*);
 using MicRequestCallback = void (*)(bool, void*);
 // Navigation status (channel 10, ids from 0x8000): the message id, then its body.
 using NavStatusCallback = void (*)(uint16_t, const uint8_t*, size_t, void*);
+// A monotonic clock in microseconds, read on the session thread (setClock).
+using MonotonicClock = uint64_t (*)(void*);
 
 class AASession {
 public:
-    using Clock = uint64_t (*)(void*);
-    explicit AASession(Clock clock = nullptr, void* clockData = nullptr);
+    AASession();
     ~AASession();
 
     // Takes the socket and starts the session thread; a session still running is ended first, and its ended
@@ -66,6 +67,10 @@ public:
     void setVideoFocusCallback(VideoFocusCallback cb, void* user_data = nullptr);
     void setMicRequestCallback(MicRequestCallback cb, void* user_data = nullptr);
     void setNavStatusCallback(NavStatusCallback cb, void* user_data = nullptr);
+    // For the tests, which move time themselves: a clock in place of CLOCK_MONOTONIC for everything the session times
+    // (the phone's silence and our pings, the TLS deadline, keyframe requests, the car location's age, the timestamps
+    // it sends). While it waits for the phone, the session then looks at it every lookMs instead of once a second.
+    void setClock(MonotonicClock clock, void* user_data, int lookMs);
     void setTouchForwarding(bool on) { inbox_.setTouchForwarding(on); }  // on by default; keys go either way
     // The file holding the car's model, year, side and fuel (SdrIdentity::loadVehicleFile), read at each service
     // discovery; kept as given, so it must outlive the session. None by default: the default car.
@@ -118,7 +123,9 @@ private:
     void closeSocket();
     void finish();
     void resetCounters();
-    uint64_t nowMs() const { return clock_ ? clock_(clockData_) : locationClockMs(); }
+    // The session's clock: setClock's, else CLOCK_MONOTONIC (aa_session.cpp).
+    uint64_t nowUs() const;
+    uint64_t nowMs() const;
 
     // The wire (aa_session.cpp).
     bool receiveExactly(uint8_t* to, size_t size);  // also sends the car's input when it is posted
@@ -165,8 +172,6 @@ private:
     int socket_;    // guarded by socketLock_
     bool running_;  // guarded by socketLock_
     pthread_t thread_;
-    const Clock clock_;
-    void* const clockData_;
 
     Callback<SessionEndedCallback> ended_;
     Callback<VideoFrameCallback> video_;
@@ -174,6 +179,8 @@ private:
     Callback<VideoFocusCallback> focus_;
     Callback<MicRequestCallback> microphone_;
     Callback<NavStatusCallback> navigation_;
+    Callback<MonotonicClock> clock_;
+    int lookMs_;  // the longest wait on the phone's socket before the clock is read again
     const char* vehicleFile_;
     const char* softwareVersion_;
     const char* carMake_;
