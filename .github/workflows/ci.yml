@@ -152,7 +152,7 @@ jobs:
       - name: cppcheck
         if: ${{ !cancelled() && steps.arm-inputs.outcome == 'success' }}
         run: |
-          cppcheck --project="$RUNNER_TEMP/compile_commands.json" --platform=unix32 \
+          cppcheck --project="$RUNNER_TEMP/compile_commands.json" --platform=unix32 --library=posix \
             --enable=warning,portability --error-exitcode=1 -j"$(nproc)"
       - name: clang-tidy
         if: ${{ !cancelled() && steps.arm-inputs.outcome == 'success' }}
