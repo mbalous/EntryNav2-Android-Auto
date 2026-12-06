@@ -157,8 +157,10 @@ jobs:
       - name: clang-tidy
         if: ${{ !cancelled() && steps.arm-inputs.outcome == 'success' }}
         run: |
-          run-clang-tidy -p "$RUNNER_TEMP" -j "$(nproc)" \
-            -checks='-*,clang-analyzer-*,bugprone-sizeof-expression,bugprone-suspicious-memset-usage,bugprone-too-small-loop-variable,bugprone-use-after-move' \
+          checks='-*,clang-analyzer-*,bugprone-sizeof-expression,bugprone-suspicious-memset-usage'
+          checks+=',bugprone-too-small-loop-variable,bugprone-use-after-move,bugprone-misplaced-widening-cast,bugprone-signed-char-misuse'
+          checks+=',concurrency-mt-unsafe,cppcoreguidelines-pro-type-member-init'
+          run-clang-tidy -p "$RUNNER_TEMP" -j "$(nproc)" -checks="$checks" \
             -warnings-as-errors='*' -header-filter='/(core|platform|hmiapp|tools)/'
       - name: ShellCheck
         if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
