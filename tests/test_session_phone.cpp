@@ -1261,9 +1261,15 @@ std::string wiredStartup(int fallbackMinor) {
                         if (!phone.headUnitPing(false)) {
                             failure = "answering the previous ping did not allow a fresh probe";
                         } else {
-                            clock.ms += 3000;
-                            if (!waitEnded(session) || session.endReason() != aa::AASession::End::Silent) {
-                                failure = "unanswered probe did not retire the idle link";
+                            phone.settle();  // Authenticated traffic, but no reply to the head unit's probe.
+                            clock.ms += 2000;
+                            if (!phone.headUnitPing(false)) {
+                                failure = "resumed encrypted traffic did not retire the idle probe";
+                            } else {
+                                clock.ms += 3000;
+                                if (!waitEnded(session) || session.endReason() != aa::AASession::End::Silent) {
+                                    failure = "unanswered probe did not retire the idle link";
+                                }
                             }
                         }
                     }

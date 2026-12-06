@@ -167,6 +167,9 @@ struct Phone {
     bool held;       // another program holds interface 0 (EBUSY)
     int claimErrno;  // non-zero: claimInterface fails with this errno (overrides held)
     int readStatus;
+    int startResult = 0;
+    bool resetInPlace = false;
+    bool emptyReads = false;
     bool shortWrite = false;
     bool unplugged;  // the device left: transfers never come back
     bool stuckOut;   // takes no data
@@ -321,6 +324,9 @@ public:
         }
         CHECK(request == 53 && type == 0x40 && size == 0);
         ++phone_.started;
+        if (phone_.startResult) {
+            return phone_.startResult;
+        }
         if (phone_.staysPut) {
             return 0;
         }
@@ -367,6 +373,9 @@ public:
         }
         ++phone_.resets;
         phone_.strings.clear();
+        if (phone_.resetInPlace) {
+            return true;
+        }
         if (phone_.resets == phone_.resetGoneAt) {
             if (phone_.resetGoneReenumerates && phone_.bus) {
                 phone_.held = false;
@@ -421,13 +430,17 @@ public:
                     return transfer;
                 }
                 if (phone_.toCar.empty()) {
-                    continue;
+                    if (!phone_.emptyReads) {
+                        continue;
+                    }
+                    transfer->done = 0;
+                } else {
+                    const std::vector<uint8_t> bytesIn = phone_.toCar.front();
+                    phone_.toCar.pop_front();
+                    CHECK(bytesIn.size() <= transfer->data.size());
+                    memcpy(&transfer->data[0], bytesIn.data(), bytesIn.size());
+                    transfer->done = bytesIn.size();
                 }
-                const std::vector<uint8_t> bytesIn = phone_.toCar.front();
-                phone_.toCar.pop_front();
-                CHECK(bytesIn.size() <= transfer->data.size());
-                memcpy(&transfer->data[0], bytesIn.data(), bytesIn.size());
-                transfer->done = bytesIn.size();
                 transfer->status = 0;
             } else {
                 if (phone_.stuckOut) {

@@ -24,6 +24,8 @@ uint32_t UsbHost::nowMs() {
 
 namespace {
 
+const uint32_t kBusyRetryMs = 2000;
+
 int watchUsb(const char* sysfs) {
     if (strcmp(sysfs, "/sys/bus/usb/devices") != 0) {
         return -1;
@@ -118,7 +120,7 @@ private:
         target_ = phone;
         failures_ = sessions_ = 0;
         openingMinor_ = 0;
-        reswitched_ = reset_ = stale_ = false;
+        reswitched_ = reset_ = stale_ = waitingForClaim_ = false;
         episodeSince_ = host_.nowMs();
     }
 
@@ -225,7 +227,10 @@ private:
 
     void openFailed(const UsbPhone& phone, int why) {
         ELOG("UsbLoop", "open/claim on %s failed: errno %d", phone.port.c_str(), why);
-        if (why == EACCES || why == EPERM || ++failures_ >= 4) {
+        if (why == EBUSY) {
+            waitingForClaim_ = true;
+            claimBusySince_ = host_.nowMs();
+        } else if (why == EACCES || why == EPERM || ++failures_ >= 4) {
             park(phone, "USB open/claim not available");
         }
     }
@@ -269,9 +274,12 @@ private:
             }
             return;
         }
+        if (waitingForClaim_ && host_.nowMs() - claimBusySince_ < kBusyRetryMs) {
+            return;
+        }
+        waitingForClaim_ = false;
         AccessoryEndpoints endpoints;
         if (!readAccessoryEndpoints(setup_.sysfs, phone.port, endpoints)) {
-            openFailed(phone, EAGAIN);
             return;
         }
         auto device = openCurrent(phone);
@@ -315,7 +323,8 @@ private:
             return;
         }
         reset_ = true;
-        const int error = device->reset() ? 0 : errno;
+        resetSucceeded_ = device->reset();
+        const int error = resetSucceeded_ ? 0 : errno;
         ELOG("UsbLoop", "targeted USB reset on %s returned errno %d; observing bus", phone.port.c_str(), error);
         transition_ = Transition::Reset;
         transitionSince_ = host_.nowMs();
@@ -340,11 +349,12 @@ private:
         const auto result = askAccessoryMode(*device, protocol, probe, &start, cancelled, &host_);
         ELOG("UsbLoop", "%s AOA on %s: probe %d, protocol %u, result %d, action %d", recovery ? "retry" : "initial",
              phone.port.c_str(), probe, protocol, result, start);
-        if (result == kSwitchAsked) {
+        if (denied(-probe) || denied(-start)) {
+            park(phone, "AOA request denied or USB interface busy");
+        } else if (result == kSwitchAsked) {
             transition_ = Transition::Switch;
             transitionSince_ = started;
-        } else if (denied(-probe) || denied(-start) ||
-                   (!recovery && ((result == kSwitchNotAndroid && probe != -EPIPE) || ++failures_ >= 4))) {
+        } else if (!recovery && ((result == kSwitchNotAndroid && probe != -EPIPE) || ++failures_ >= 4)) {
             park(phone, "AOA probe or identity transfer refused");
         }
     }
@@ -363,9 +373,7 @@ private:
             target_ = UsbPhone();
             return setup_.turnMs;
         }
-        AccessoryEndpoints endpoints;
-        if (present && !original &&
-            (!current.accessory || readAccessoryEndpoints(setup_.sysfs, current.port, endpoints))) {
+        if (present && !original) {
             ELOG("UsbLoop", "%s: observed return after %u ms", current.port.c_str(), elapsed);
             target_ = current;
             failures_ = sessions_ = 0;
@@ -373,8 +381,18 @@ private:
             return 0;
         }
         if (elapsed >= setup_.returnMs) {
+            AccessoryEndpoints endpoints;
+            if (transition_ == Transition::Reset && resetSucceeded_ && original && current.accessory &&
+                current.serial == target_.serial && current.interfaces == 1 &&
+                readAccessoryEndpoints(setup_.sysfs, current.port, endpoints)) {
+                ELOG("UsbLoop", "%s: USB reset succeeded without re-enumeration; reopening once", current.port.c_str());
+                failures_ = 0;
+                sessions_ = 1;
+                transition_ = Transition::None;
+                return 0;
+            }
             ELOG("UsbLoop", "%s: no correlated return after %u ms", target_.port.c_str(), elapsed);
-            if (present && (transition_ == Transition::Reset || !target_.accessory || !original)) {
+            if (present && (transition_ == Transition::Reset || !target_.accessory)) {
                 park(current, "USB action observation expired");
             }
             transition_ = Transition::None;
@@ -388,9 +406,10 @@ private:
     std::unique_ptr<UsbBridge> bridge_;
     UsbPhone target_;
     Transition transition_ = Transition::None;
-    uint32_t episodeSince_ = 0, bridgeSince_ = 0, transitionSince_ = 0;
+    uint32_t episodeSince_ = 0, bridgeSince_ = 0, transitionSince_ = 0, claimBusySince_ = 0;
     unsigned failures_ = 0, sessions_ = 0, openingMinor_ = 0;
     bool stale_ = false, reswitched_ = false, reset_ = false, ambiguous_ = false;
+    bool resetSucceeded_ = false, waitingForClaim_ = false;
     int watch_ = -1;
     std::map<std::string, UsbPhone> parked_;
     bool haveSnapshot_ = false;

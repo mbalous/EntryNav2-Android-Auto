@@ -194,17 +194,15 @@ const char* UsbBridge::carry() {
             end_ = End::Detached;
             why = "USB device disappeared";
         }
-        if (why || reaped) {
-            continue;
+        if (why) {
+            break;
         }
         if (forSessionAt < forSession.size()) {
             const ssize_t n =
                 send(socket_, &forSession[forSessionAt], forSession.size() - forSessionAt, MSG_DONTWAIT | MSG_NOSIGNAL);
             if (n == static_cast<ssize_t>(forSession.size() - forSessionAt)) {
                 forSessionAt = forSession.size();
-                continue;
-            }
-            if (n >= 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
+            } else if (n >= 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
                 why = n >= 0 ? "local packet delivery incomplete" : kSessionClosed;
                 continue;
             }
@@ -217,7 +215,9 @@ const char* UsbBridge::carry() {
         fds[2].fd = wake_[0];
         fds[2].events = POLLIN;
         fds[0].revents = fds[1].revents = fds[2].revents = 0;
-        if (poll(fds, 3, kPollMs) < 0 && errno != EINTR) {
+        // Check local writes even if the phone always has another read ready.
+        const int timeout = !reading && forSessionAt == forSession.size() ? 0 : kPollMs;
+        if (poll(fds, 3, timeout) < 0 && errno != EINTR) {
             const int error = errno;
             ELOG("UsbBridge", "poll failed: errno %d", error);
             why = "poll failed";

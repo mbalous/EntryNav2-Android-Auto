@@ -170,16 +170,44 @@ void hotplugAndUnplugDuringHandshake() {
     CHECK(phone.count(&fake::Phone::resets) == 0);
 }
 
-void ownershipFailure(int error) {
+void claimPermissionFailure() {
     fake::Bus bus;
     fake::Phone phone;
-    phone.claimErrno = error;
+    phone.claimErrno = EACCES;
     phones = {&phone};
     phone.plug(bus, "1-1", true);
     Run run(bus);
     run.waitTurns(10);
-    CHECK(phone.count(&fake::Phone::claims) == (error == EBUSY ? 4 : 1) && phone.count(&fake::Phone::started) == 0);
+    CHECK(phone.count(&fake::Phone::claims) == 1 && phone.count(&fake::Phone::started) == 0);
     CHECK(phone.count(&fake::Phone::resets) == 0 && run.host.handed == 0);
+}
+
+void transientClaimContention() {
+    fake::Bus bus;
+    fake::Phone phone;
+    phone.held = true;
+    phones = {&phone};
+    phone.plug(bus, "1-1", true);
+    Run run(bus);
+    run.waitTurns(10);
+    CHECK(phone.count(&fake::Phone::claims) == 1 && run.host.handed == 0);
+    phone.set(&fake::Phone::held, false);
+    run.host.clockOffset += 2500;
+    run.waitHanded(1);
+    CHECK(phone.count(&fake::Phone::claims) == 2 && phone.count(&fake::Phone::resets) == 0);
+}
+
+void delayedAccessoryEndpoints() {
+    fake::Bus bus;
+    fake::Phone phone;
+    phones = {&phone};
+    phone.plug(bus, "1-1", true);
+    CHECK(unlink((bus.root + "/1-1:1.0/ep_01/bEndpointAddress").c_str()) == 0);
+    Run run(bus);
+    run.waitTurns(10);
+    CHECK(phone.count(&fake::Phone::opens) == 0);
+    bus.put("1-1:1.0/ep_01", "bEndpointAddress", "01");
+    run.waitHanded(1);
 }
 
 void missingUsbfsNode() {
@@ -274,6 +302,50 @@ void resetOnlyOnce() {
     CHECK(phone.count(&fake::Phone::resets) == 1 && run.host.handed == 2);
 }
 
+void recoveryAfterInPlaceReset() {
+    fake::Bus bus;
+    fake::Phone phone;
+    phone.accessoryProduct = 0x2d00;
+    phone.serial = "same";
+    phone.staysPut = true;
+    phone.resetInPlace = true;
+    phones = {&phone};
+    phone.plug(bus, "1-1", true);
+    Run run(bus);
+    run.waitHanded(1);
+    run.host.endSession(Host::End::Stale);
+    run.waitHanded(2);
+    run.host.endSession(Host::End::Stale);
+    CHECK(fake::within(2000, [&]() { return phone.count(&fake::Phone::started) == 1; }));
+    run.host.clockOffset += 2000;
+    CHECK(fake::within(2000, [&]() { return phone.count(&fake::Phone::resets) == 1; }));
+    run.waitTurns(3);
+    run.host.clockOffset += 2000;
+    run.waitHanded(3);
+    run.host.endSession(Host::End::Stale);
+    run.waitTurns(6);
+    CHECK(phone.count(&fake::Phone::resets) == 1 && phone.count(&fake::Phone::started) == 1 && run.host.handed == 3);
+}
+
+void deniedRecoveryStart() {
+    fake::Bus bus;
+    fake::Phone phone;
+    phone.accessoryProduct = 0x2d00;
+    phone.serial = "same";
+    phone.startResult = -EBUSY;
+    phones = {&phone};
+    phone.plug(bus, "1-1", true);
+    Run run(bus);
+    run.waitHanded(1);
+    run.host.endSession(Host::End::Stale);
+    run.waitHanded(2);
+    run.host.endSession(Host::End::Stale);
+    CHECK(fake::within(2000, [&]() { return phone.count(&fake::Phone::started) == 1; }));
+    run.host.clockOffset += 2000;
+    run.waitTurns(6);
+    CHECK(phone.count(&fake::Phone::resets) == 0 && run.host.handed == 2);
+}
+
 void recoveryExhausted(Host::End cause) {
     fake::Bus bus;
     fake::Phone phone;
@@ -336,8 +408,9 @@ int main() {
     deduplicatedStartupSnapshot();
     preplugged();
     hotplugAndUnplugDuringHandshake();
-    ownershipFailure(EBUSY);
-    ownershipFailure(EACCES);
+    transientClaimContention();
+    claimPermissionFailure();
+    delayedAccessoryEndpoints();
     missingUsbfsNode();
     boundedProbe(3, true);
     boundedProbe(10, false);
@@ -346,6 +419,8 @@ int main() {
     neverSwitches();
     contradictoryHandoff();
     resetOnlyOnce();
+    recoveryAfterInPlaceReset();
+    deniedRecoveryStart();
     recoveryExhausted(Host::End::Idle);
     recoveryExhausted(Host::End::Stale);
     stopDuringRecovery();
