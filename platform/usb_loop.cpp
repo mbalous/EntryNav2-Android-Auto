@@ -1,16 +1,16 @@
 // Copyright (c) 2026 Jiraiya43
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
-// The USB phone loop (see usb_loop.hpp).
 #include "usb_loop.hpp"
 
+#include <linux/netlink.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
 #include <cerrno>
 #include <cstring>
 #include <map>
-#include <set>
-#include <vector>
+#include <memory>
 
 #include "evo_log.hpp"
 #include "usb_accessory.hpp"
@@ -24,447 +24,378 @@ uint32_t UsbHost::nowMs() {
 
 namespace {
 
-const unsigned kMaxResets = 3;        // per phone, until a session held or the phone is plugged in again
-const uint32_t kHeldMs = 30000;       // a session that lasted this long worked
-const unsigned kMaxSilentTries = 24;  // sessions in a row the phone said nothing in (5 s each) before a reset
-const unsigned kMaxClaimTries = 10;   // turns in a row its interface was held or not ready
-const unsigned kMaxAskFailures = 3;   // switch requests that failed half-way
-const unsigned kMaxUnanswered = 5;    // per phone: switch requests taken, with no accessory back
-const unsigned kMaxProbeRetries = 3;  // retries after a temporary failure of the initial AOA request
-const uint32_t kKnownPhoneMs = 30000;
-const uint32_t kUnpluggedMs = 6000;  // no phone on the bus for this long: it was unplugged
-const unsigned kReturnStepUs = 20000;
+int watchUsb(const char* sysfs) {
+    if (strcmp(sysfs, "/sys/bus/usb/devices") != 0) {
+        return -1;
+    }
+    const int fd = socket(AF_NETLINK, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, NETLINK_KOBJECT_UEVENT);
+    if (fd < 0) {
+        return -1;
+    }
+    sockaddr_nl address = {};
+    address.nl_family = AF_NETLINK;
+    address.nl_groups = 1;
+    if (bind(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+bool samePort(const UsbPhone& a, const UsbPhone& b) {
+    return a.port == b.port && a.bus == b.bus;
+}
+
+bool compatibleSerial(const UsbPhone& a, const UsbPhone& b) {
+    return a.serial.empty() || b.serial.empty() || a.serial == b.serial;
+}
+
+bool sameEnumeration(const UsbPhone& a, const UsbPhone& b) {
+    return samePort(a, b) && compatibleSerial(a, b) && a.address == b.address && a.vendor == b.vendor &&
+           a.product == b.product && a.instance == b.instance;
+}
+
+bool denied(int why) {
+    return why == EACCES || why == EPERM || why == EBUSY;
+}
 
 class Loop {
 public:
-    Loop(const UsbLoopSetup& setup, UsbHost& host)
-        : setup_(setup),
-          host_(host),
-          bridge_(nullptr),
-          bridgeStart_(0),
-          bridgeKnown_(false),
-          quietSince_(0),
-          quiet_(false),
-          emptySince_(0),
-          empty_(false) {}
+    Loop(const UsbLoopSetup& setup, UsbHost& host) : setup_(setup), host_(host) {}
 
     void run() {
-        ELOG("UsbLoop", "watching %s%s for an Android phone", setup_.port.empty() ? "every USB port" : "USB port ",
-             setup_.port.c_str());
-        bool atOnce = false;
+        watch_ = watchUsb(setup_.sysfs);
+        ELOG("UsbLoop", "watching USB (%s)", watch_ >= 0 ? "hotplug with reconciliation" : "polling");
         while (!host_.stopRequested()) {
-            if (!atOnce) {
-                rest(setup_.turnMs);
+            const unsigned wait = turn();
+            if (wait) {
+                rest(wait);
             }
-            atOnce = turn();
         }
-        leave();
+        bridge_.reset();
+        if (watch_ >= 0) {
+            close(watch_);
+        }
     }
 
 private:
-    struct ProbeRetry {
-        unsigned address, failures;
-        ProbeRetry() : address(0), failures(0) {}
-    };
+    enum class Transition { None, Switch, Reset };
 
-    struct KnownPhone {
-        unsigned vendor, product;
-        uint32_t confirmedAt;
-        KnownPhone() : vendor(0), product(0), confirmedAt(0) {}
-    };
-
-    bool recentlyKnown(const UsbPhone& phone) const {
-        const std::map<std::string, KnownPhone>::const_iterator it = known_.find(phone.port);
-        return it != known_.end() && it->second.vendor == phone.vendor && it->second.product == phone.product &&
-               host_.nowMs() - it->second.confirmedAt < kKnownPhoneMs;
-    }
-
-    // Sleeps, but not past a stop request.
     void rest(unsigned ms) {
-        for (unsigned waited = 0; waited < ms && !host_.stopRequested(); waited += 50) {
-            usleep(50000);
-        }
-    }
-
-    void forgetProbeRetries() {
-        for (std::map<std::string, ProbeRetry>::iterator it = probeRetries_.begin(); it != probeRetries_.end();) {
-            UsbPhone now;
-            if (!readUsbDevice(setup_.sysfs, it->first, now) || now.address != it->second.address) {
-                probeRetries_.erase(it++);
-            } else {
-                ++it;
+        for (unsigned waited = 0; waited < ms && !host_.stopRequested(); waited += 20) {
+            if (watch_ < 0) {
+                usleep(20000);
+                continue;
+            }
+            pollfd p = {watch_, POLLIN, 0};
+            if (poll(&p, 1, 20) <= 0) {
+                continue;
+            }
+            char event[4096];
+            const ssize_t len = recv(watch_, event, sizeof(event), MSG_DONTWAIT | MSG_TRUNC);
+            if (p.revents & (POLLERR | POLLHUP | POLLNVAL)) {
+                close(watch_);
+                watch_ = -1;
+                return;
+            }
+            if (len < 0 || static_cast<size_t>(len) >= sizeof(event)) {
+                return;
+            }
+            for (ssize_t i = 0; i + 14 <= len; ++i) {
+                if ((i == 0 || event[i - 1] == '\0') && memcmp(event + i, "SUBSYSTEM=usb", 14) == 0) {
+                    return;
+                }
             }
         }
     }
 
-    void logCandidates(const std::vector<UsbPhone>& phones) {
-        for (std::map<std::string, UsbPhone>::iterator it = observed_.begin(); it != observed_.end();) {
-            UsbPhone now;
-            if (!readUsbDevice(setup_.sysfs, it->first, now)) {
-                ELOG("UsbLoop", "device on %s (bus %u, address %u) disappeared from sysfs", it->first.c_str(),
-                     it->second.bus, it->second.address);
-                observed_.erase(it++);
-            } else {
-                ++it;
-            }
-        }
-        for (size_t i = 0; i < phones.size(); ++i) {
-            const UsbPhone& phone = phones[i];
-            const std::map<std::string, UsbPhone>::const_iterator old = observed_.find(phone.port);
-            if (old == observed_.end() || old->second.bus != phone.bus || old->second.address != phone.address ||
-                old->second.vendor != phone.vendor || old->second.product != phone.product) {
-                ELOG("UsbLoop", "candidate on %s: bus %u, address %u, %04x:%04x%s", phone.port.c_str(), phone.bus,
-                     phone.address, phone.vendor, phone.product, phone.accessory ? " (accessory)" : "");
-                observed_[phone.port] = phone;
-            }
-        }
+    void park(const UsbPhone& phone, const char* reason) {
+        ELOG("UsbLoop", "%s: %s; waiting for a different enumeration", phone.port.c_str(), reason);
+        parked_[phone.port] = phone;
     }
 
-    // One look at the bus. True when the next one must follow at once.
-    bool turn() {
+    void begin(const UsbPhone& phone) {
+        target_ = phone;
+        failures_ = sessions_ = 0;
+        openingMinor_ = 0;
+        reswitched_ = reset_ = stale_ = false;
+        episodeSince_ = host_.nowMs();
+    }
+
+    unsigned turn() {
         if (bridge_) {
-            if (bridge_->finished()) {
+            if (bridge_->finished() && !host_.projectionBusy()) {
                 bridgeEnded();
             }
-            return false;
+            return setup_.turnMs;
         }
-        if (host_.projectionBusy() || (quiet_ && host_.nowMs() - quietSince_ < setup_.afterResetMs)) {
-            return false;
+        if (host_.projectionBusy()) {
+            return setup_.turnMs;
         }
-        quiet_ = false;
+        if (transition_ != Transition::None) {
+            return observe();
+        }
         std::vector<UsbPhone> phones;
-        listUsbPhones(setup_.sysfs, setup_.port, phones);
-        logCandidates(phones);
-        forgetGone();
-        forgetProbeRetries();
-        for (size_t i = 0; i < phones.size(); ++i) {
-            if (!leftAlone(phones[i])) {
-                noteEmpty(false);
-                const std::map<std::string, unsigned>::iterator stale = stale_.find(phones[i].port);
-                if (stale != stale_.end()) {
-                    if (stale->second == phones[i].address) {
-                        continue;
-                    }
-                    stale_.erase(stale);
+        std::vector<std::string> diagnostics;
+        const int scanError = listUsbPhones(setup_.sysfs, setup_.port, phones, &diagnostics);
+        logScan(scanError, phones.size(), diagnostics);
+        if (scanError) {
+            return setup_.turnMs;
+        }
+        for (auto it = parked_.begin(); it != parked_.end();) {
+            UsbPhone now;
+            if (!readUsbDevice(setup_.sysfs, it->first, now) || !sameEnumeration(now, it->second)) {
+                parked_.erase(it++);
+            } else {
+                ++it;
+            }
+        }
+        const UsbPhone* chosen = nullptr;
+        for (const auto& phone : phones) {
+            if (parked_.count(phone.port)) {
+                continue;
+            }
+            if (chosen) {
+                if (!ambiguous_) {
+                    ELOG("UsbLoop", "multiple candidates; waiting for unambiguous selection");
                 }
-                return phones[i].accessory ? useAccessory(phones[i]) : askPhone(phones[i]);
+                ambiguous_ = true;
+                return idleDelay();
             }
+            chosen = &phone;
         }
-        noteEmpty(true);
-        return false;
+        ambiguous_ = false;
+        if (!chosen) {
+            target_ = UsbPhone();
+            return idleDelay();
+        }
+        if (!sameEnumeration(target_, *chosen)) {
+            begin(*chosen);
+        }
+        if (chosen->accessory) {
+            useAccessory(*chosen, phones.size() == 1);
+        } else {
+            askPhone(*chosen, false);
+        }
+        return transition_ == Transition::None ? setup_.turnMs : 0;
     }
 
-    bool leftAlone(const UsbPhone& phone) const {
-        const std::map<std::string, unsigned>::const_iterator it = leftAlone_.find(phone.port);
-        return it != leftAlone_.end() && it->second == phone.address;
-    }
+    unsigned idleDelay() const { return watch_ >= 0 ? 5000 : setup_.turnMs; }
 
-    void leaveAlone(const UsbPhone& phone) { leftAlone_[phone.port] = phone.address; }
-
-    // No phone for longer than a phone takes to come back after a switch or a reset: it was unplugged, and the
-    // next one starts with every try allowed.
-    void noteEmpty(bool empty) {
-        if (!empty) {
-            empty_ = false;
-        } else if (!empty_) {
-            empty_ = true;
-            emptySince_ = host_.nowMs();
-        } else if (host_.nowMs() - emptySince_ >= kUnpluggedMs) {
-            ours_.clear();
-            unanswered_.clear();
-            counts_.clear();
+    void logScan(int error, size_t candidates, std::vector<std::string>& diagnostics) {
+        if (error) {
+            if (error != lastScanError_) {
+                ELOG("UsbLoop", "USB sysfs scan unreadable: errno %d", error);
+            }
+            lastScanError_ = error;
+            return;
         }
-    }
-
-    // A device that was unplugged, or came back as another one, may be looked at again.
-    void forgetGone() {
-        for (std::map<std::string, unsigned>::iterator it = stale_.begin(); it != stale_.end();) {
-            UsbPhone now;
-            if (!readUsbDevice(setup_.sysfs, it->first, now) || now.address != it->second) {
-                stale_.erase(it++);
-            } else {
-                ++it;
+        if (haveSnapshot_ && !lastScanError_ && diagnostics == lastSnapshot_) {
+            return;
+        }
+        const char* phase = lastScanError_ ? "recovered" : haveSnapshot_ ? "changed" : "initial";
+        const char* scope = setup_.port.empty() ? "all ports" : setup_.port.c_str();
+        if (diagnostics.empty()) {
+            ELOG("UsbLoop", "%s USB snapshot (%s): no port devices enumerated", phase, scope);
+        } else {
+            ELOG("UsbLoop", "%s USB snapshot (%s): %zu port devices, %zu descriptor candidates", phase, scope,
+                 diagnostics.size(), candidates);
+            for (const auto& line : diagnostics) {
+                ELOG("UsbLoop", "  %s", line.c_str());
             }
         }
-        for (std::map<std::string, unsigned>::iterator it = leftAlone_.begin(); it != leftAlone_.end();) {
-            UsbPhone now;
-            if (!readUsbDevice(setup_.sysfs, it->first, now) || now.address != it->second) {
-                counts_.erase(it->first);
-                leftAlone_.erase(it++);
-            } else {
-                ++it;
-            }
+        haveSnapshot_ = true;
+        lastScanError_ = 0;
+        lastSnapshot_.swap(diagnostics);
+    }
+
+    std::unique_ptr<UsbDevice> openCurrent(const UsbPhone& phone) {
+        UsbPhone now;
+        if (host_.stopRequested() || !readUsbDevice(setup_.sysfs, phone.port, now) || !sameEnumeration(now, phone)) {
+            errno = ENODEV;
+            return std::unique_ptr<UsbDevice>();
+        }
+        std::unique_ptr<UsbDevice> device(setup_.open(phone.bus, phone.address));
+        if (device && (!readUsbDevice(setup_.sysfs, phone.port, now) || !sameEnumeration(now, phone))) {
+            device.reset();
+            errno = ENODEV;
+        }
+        return device;
+    }
+
+    void openFailed(const UsbPhone& phone, int why) {
+        ELOG("UsbLoop", "open/claim on %s failed: errno %d", phone.port.c_str(), why);
+        if (why == EACCES || why == EPERM || ++failures_ >= 4) {
+            park(phone, "USB open/claim not available");
         }
     }
 
     void bridgeEnded() {
-        const uint32_t lasted = host_.nowMs() - bridgeStart_;
-        const bool spoke = bridge_->bytesFromPhone() > 0;
-        const bool left = bridge_->phoneLeft();
-        const bool gone = bridge_->phoneGone();
-        delete bridge_;
-        bridge_ = nullptr;
-        if (bridgeKnown_) {
-            std::map<std::string, KnownPhone>::iterator known = known_.find(bridgePort_);
-            if (known != known_.end()) {
-                known->second.confirmedAt = host_.nowMs();
+        const auto end = host_.usbSessionEnd();
+        const auto link = bridge_->end();
+        const bool gone = link == UsbBridge::End::Detached;
+        const uint32_t elapsed = host_.nowMs() - bridgeSince_;
+        ELOG("UsbLoop", "session ended after %u ms (GAL cause %d, transport cause %d)", elapsed, static_cast<int>(end),
+             static_cast<int>(link));
+        bridge_.reset();
+        if (gone || link == UsbBridge::End::Permission || end == UsbHost::End::Stop) {
+            park(target_, gone                                 ? "USB detached"
+                          : link == UsbBridge::End::Permission ? "USB permission lost"
+                                                               : "session stopped");
+            target_ = UsbPhone();
+        } else if ((end == UsbHost::End::Lower12 || end == UsbHost::End::Lower16) && !openingMinor_ && sessions_ == 1) {
+            openingMinor_ = end == UsbHost::End::Lower16 ? 6 : 2;
+            ELOG("UsbLoop", "reopening the same accessory to negotiate GAL 1.%u", openingMinor_);
+        } else {
+            if (elapsed >= 30000 && end == UsbHost::End::Stale) {
+                begin(target_);
+                sessions_ = 1;
             }
-        }
-        knownSwitch_.erase(bridgePort_);
-        ELOG("UsbLoop", "USB session over after %u s (%s)", lasted / 1000,
-             gone    ? "USB device disappeared"
-             : left  ? "USB transport ended"
-             : spoke ? "session ended"
-                     : "the phone said nothing");
-        PortCounts& c = counts_[bridgePort_];
-        if (lasted >= kHeldMs) {
-            c.resets = 0;
-        }
-        if (spoke) {
-            c.silent = 0;
-            ours_.erase(bridgePort_);  // its Android Auto is over: only a fresh accessory starts a new one
-        } else if (++c.silent >= kMaxSilentTries) {
-            c.silent = 0;
-            ours_.erase(bridgePort_);
+            stale_ = end == UsbHost::End::Stale;
         }
     }
 
-    // An accessory on the bus: used when this loop just made it, else reset so that the phone can be asked again.
-    bool useAccessory(const UsbPhone& phone) {
-        if (!ours_.count(phone.port)) {
-            return resetPhone(phone);
-        }
-        AccessoryEndpoints endpoints;
-        UsbDevice* device = nullptr;
-        const bool described = readAccessoryEndpoints(setup_.sysfs, phone.port, endpoints);
-        if (described) {
-            device = setup_.open(phone.bus, phone.address);
-        }
-        if (!device || !device->claimInterface(0)) {
-            const int why = described ? errno : 0;
-            delete device;
-            PortCounts& c = counts_[phone.port];
-            if (++c.claimTries >= kMaxClaimTries) {
-                c.claimTries = 0;
-                // Held by another program (EBUSY): most likely the car's own USB service, which also opens a new
-                // accessory, took the one our request made. The phone is reset and asked again, at most 3 times
-                // (resetPhone), so Android Auto gets it back; never taken from under its holder while it holds it.
-                ELOG("UsbLoop", "accessory on %s not available (%s): %s", phone.port.c_str(),
-                     !described ? "not set up by the kernel" : strerror(why),
-                     described && why == EBUSY ? "another program holds it: the phone is reset, then asked again, "
-                                                 "within its limit"
-                                               : "giving this one up");
-                ours_.erase(phone.port);  // the next look resets the phone, within its limit
-            }
-            return false;
-        }
-        counts_[phone.port].claimTries = 0;
-        int fds[2];
-        if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fds) != 0) {
-            device->releaseInterface(0);
-            delete device;
-            return false;
-        }
-        bridge_ = new UsbBridge(device, endpoints, fds[0], phone.port, phone.bus, phone.address);
-        if (!bridge_->start()) {
-            delete bridge_;
-            bridge_ = nullptr;
-            close(fds[1]);
-            return false;
-        }
-        bridgePort_ = phone.port;
-        bridgeStart_ = host_.nowMs();
-        const std::map<std::string, KnownPhone>::const_iterator known = known_.find(phone.port);
-        bridgeKnown_ = knownSwitch_.count(phone.port) && known != known_.end() &&
-                       host_.nowMs() - known->second.confirmedAt < kKnownPhoneMs;
-        ELOG("UsbLoop", "phone on %s (bus %u, address %u) in accessory mode: starting Android Auto", phone.port.c_str(),
-             phone.bus, phone.address);
-        host_.usbPhoneReady(fds[1]);
-        return false;
-    }
-
-    bool resetPhone(const UsbPhone& phone) {
-        knownSwitch_.erase(phone.port);
-        PortCounts& c = counts_[phone.port];
-        if (c.resets >= kMaxResets) {
-            ELOG("UsbLoop", "phone on %s still not starting Android Auto after %u resets: unplug it and plug it again",
-                 phone.port.c_str(), c.resets);
-            leaveAlone(phone);
-            return false;
-        }
-        UsbDevice* device = setup_.open(phone.bus, phone.address);
-        const bool opened = device != nullptr;
-        const bool done = device && device->reset();
-        const int why = errno;
-        delete device;
-        if (!done) {
-            if (why == ENODEV || (!opened && why == ENOENT)) {
-                ELOG("UsbLoop", "device on %s (bus %u, address %u) disappeared during reset (errno %d): rescanning",
-                     phone.port.c_str(), phone.bus, phone.address, why);
-                stale_[phone.port] = phone.address;
-                return true;
-            }
-            ++c.resets;
-            ELOG("UsbLoop",
-                 "phone on %s (bus %u, address %u) cannot be reset (errno %d: %s): unplug it and plug "
-                 "it again",
-                 phone.port.c_str(), phone.bus, phone.address, why, strerror(why));
-            leaveAlone(phone);
-            return false;
-        }
-        ++c.resets;
-        ELOG("UsbLoop", "phone on %s was left in accessory mode: reset %u of %u, then it is asked again",
-             phone.port.c_str(), c.resets, kMaxResets);
-        ours_.insert(phone.port);  // whatever comes back on this port is fresh
-        quiet_ = true;
-        quietSince_ = host_.nowMs();
-        return false;
-    }
-
-    bool askPhone(const UsbPhone& phone) {
-        UsbDevice* device = setup_.open(phone.bus, phone.address);
-        if (!device) {
-            ELOG("UsbLoop", "device %04x:%04x on %s cannot be opened (%s): left alone", phone.vendor, phone.product,
-                 phone.port.c_str(), strerror(errno));
-            leaveAlone(phone);
-            return false;
-        }
-        unsigned protocol = 0;
-        int probeResult = 0;
-        const AccessorySwitch result = askAccessoryMode(*device, protocol, probeResult);
-        delete device;
-        const bool knownStall = result == kSwitchNotAndroid && probeResult == -EPIPE && recentlyKnown(phone);
-        if (probeResult == 2 && protocol >= 1) {
-            KnownPhone& known = known_[phone.port];
-            known.vendor = phone.vendor;
-            known.product = phone.product;
-            known.confirmedAt = host_.nowMs();
-        }
-        if (result == kSwitchProbeFailed || knownStall) {
-            ProbeRetry& retry = probeRetries_[phone.port];
-            if (retry.address != phone.address) {
-                retry.address = phone.address;
-                retry.failures = 0;
-            }
-            ++retry.failures;
-            const bool exhausted = retry.failures > kMaxProbeRetries;
-            if (probeResult < 0) {
-                ELOG("UsbLoop", "AOA protocol request on %s (bus %u, address %u) failed (%d: %s): %s",
-                     phone.port.c_str(), phone.bus, phone.address, probeResult, strerror(-probeResult),
-                     exhausted ? "retry limit reached, left alone" : "will retry");
+    void useAccessory(const UsbPhone& phone, bool sole) {
+        if (sessions_ >= 2) {
+            if (!stale_ || !sole) {
+                park(phone, "reopen exhausted; no safe disruptive recovery");
+            } else if (!reswitched_) {
+                reswitched_ = true;
+                askPhone(phone, true);
+            } else if (!reset_ && phone.product == 0x2d00 && phone.interfaces == 1 && !phone.serial.empty()) {
+                resetPhone(phone);
             } else {
-                ELOG("UsbLoop", "AOA protocol request on %s (bus %u, address %u) returned %d of 2 bytes: %s",
-                     phone.port.c_str(), phone.bus, phone.address, probeResult,
-                     exhausted ? "retry limit reached, left alone" : "will retry");
+                park(phone, "recovery exhausted or device reset unsafe");
             }
-            if (exhausted) {
-                probeRetries_.erase(phone.port);
-                leaveAlone(phone);
-            }
-            return false;
-        }
-        probeRetries_.erase(phone.port);
-        if (result == kSwitchNotAndroid) {
-            ELOG("UsbLoop",
-                 "AOA protocol request on %s (bus %u, address %u) returned %d, version %u: device "
-                 "%04x:%04x left alone",
-                 phone.port.c_str(), phone.bus, phone.address, probeResult, protocol, phone.vendor, phone.product);
-            leaveAlone(phone);
-            return false;
-        }
-        PortCounts& c = counts_[phone.port];
-        if (result == kSwitchFailed) {
-            if (++c.askFailures >= kMaxAskFailures) {
-                c.askFailures = 0;
-                ELOG("UsbLoop", "phone %04x:%04x on %s refused the accessory requests: left alone", phone.vendor,
-                     phone.product, phone.port.c_str());
-                leaveAlone(phone);
-            }
-            return false;
-        }
-        c.askFailures = 0;
-        knownSwitch_.insert(phone.port);
-        ELOG("UsbLoop", "phone %04x:%04x on %s asked to start Android Auto (accessory protocol %u)", phone.vendor,
-             phone.product, phone.port.c_str(), protocol);
-        ours_.insert(phone.port);
-        // The car's own USB service opens new accessories too: be there when it comes back.
-        const uint32_t begin = host_.nowMs();
-        while (!host_.stopRequested() && host_.nowMs() - begin < setup_.returnMs) {
-            UsbPhone back;
-            AccessoryEndpoints endpoints;
-            if (readUsbDevice(setup_.sysfs, phone.port, back) && back.accessory && back.address != phone.address &&
-                readAccessoryEndpoints(setup_.sysfs, phone.port, endpoints)) {
-                unanswered_.erase(phone.port);
-                return true;
-            }
-            usleep(kReturnStepUs);
-        }
-        // Not back yet. A slow phone that comes back later is used at the next look; one that never does is asked
-        // again, a few times only: it does not do what it says.
-        Unanswered& count = unanswered_[phone.port];
-        if (count.address != phone.address) {
-            count.address = phone.address;
-            count.asks = 0;
-        }
-        if (++count.asks >= kMaxUnanswered) {
-            ELOG("UsbLoop",
-                 "phone %04x:%04x on %s took the accessory request %u times without coming back as an accessory: left "
-                 "alone, unplug it and plug it again",
-                 phone.vendor, phone.product, phone.port.c_str(), count.asks);
-            unanswered_.erase(phone.port);
-            leaveAlone(phone);
-        }
-        return false;
-    }
-
-    // The service stops: the bridge ends, and the phone is taken out of accessory mode so that it is not left
-    // waiting for a head unit. Its next start then begins as a first one.
-    void leave() {
-        if (!bridge_) {
             return;
         }
-        delete bridge_;
-        bridge_ = nullptr;
-        UsbPhone phone;
-        if (readUsbDevice(setup_.sysfs, bridgePort_, phone) && phone.accessory) {
-            UsbDevice* device = setup_.open(phone.bus, phone.address);
-            const bool done = device && device->reset();
-            delete device;
-            ELOG("UsbLoop", "phone on %s taken out of accessory mode: %s", bridgePort_.c_str(),
-                 done ? "done" : "not done, it leaves it when unplugged");
+        AccessoryEndpoints endpoints;
+        if (!readAccessoryEndpoints(setup_.sysfs, phone.port, endpoints)) {
+            openFailed(phone, EAGAIN);
+            return;
         }
+        auto device = openCurrent(phone);
+        if (!device || !device->claimInterface(endpoints.interface)) {
+            openFailed(phone, errno);
+            return;
+        }
+        int fds[2];
+        if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, fds) != 0) {
+            const int why = errno;
+            device->releaseInterface(endpoints.interface);
+            openFailed(phone, why);
+            return;
+        }
+        bridge_.reset(new UsbBridge(device.release(), endpoints, fds[0], phone.port, phone.bus, phone.address));
+        if (!bridge_->start()) {
+            bridge_.reset();
+            close(fds[1]);
+            openFailed(phone, EAGAIN);
+            return;
+        }
+        ++sessions_;
+        failures_ = 0;
+        bridgeSince_ = host_.nowMs();
+        ELOG("UsbLoop", "USB opened on %s after %u ms (session attempt %u); starting GAL", phone.port.c_str(),
+             bridgeSince_ - episodeSince_, sessions_);
+        host_.usbPhoneReady(fds[1], openingMinor_);
+    }
+
+    void resetPhone(const UsbPhone& phone) {
+        UsbPhone now;
+        AccessoryEndpoints endpoints;
+        auto device = openCurrent(phone);
+        if (!device || !readAccessoryEndpoints(setup_.sysfs, phone.port, endpoints) ||
+            !device->claimInterface(endpoints.interface) || !readUsbDevice(setup_.sysfs, phone.port, now) ||
+            !sameEnumeration(phone, now) || now.serial != phone.serial || now.interfaces != 1) {
+            park(phone, "cannot establish exclusive accessory ownership for reset");
+            return;
+        }
+        if (host_.stopRequested()) {
+            return;
+        }
+        reset_ = true;
+        const int error = device->reset() ? 0 : errno;
+        ELOG("UsbLoop", "targeted USB reset on %s returned errno %d; observing bus", phone.port.c_str(), error);
+        transition_ = Transition::Reset;
+        transitionSince_ = host_.nowMs();
+    }
+
+    void askPhone(const UsbPhone& phone, bool recovery) {
+        auto device = openCurrent(phone);
+        if (!device) {
+            openFailed(phone, errno);
+            return;
+        }
+        AccessoryEndpoints endpoints;
+        if (recovery && (!readAccessoryEndpoints(setup_.sysfs, phone.port, endpoints) ||
+                         !device->claimInterface(endpoints.interface))) {
+            park(phone, "cannot establish exclusive accessory ownership for re-switch");
+            return;
+        }
+        unsigned protocol = 0;
+        int probe = 0, start = 0;
+        const uint32_t started = host_.nowMs();
+        const auto cancelled = [](void* host) { return static_cast<UsbHost*>(host)->stopRequested(); };
+        const auto result = askAccessoryMode(*device, protocol, probe, &start, cancelled, &host_);
+        ELOG("UsbLoop", "%s AOA on %s: probe %d, protocol %u, result %d, action %d", recovery ? "retry" : "initial",
+             phone.port.c_str(), probe, protocol, result, start);
+        if (result == kSwitchAsked) {
+            transition_ = Transition::Switch;
+            transitionSince_ = started;
+        } else if (denied(-probe) || denied(-start) ||
+                   (!recovery && ((result == kSwitchNotAndroid && probe != -EPIPE) || ++failures_ >= 4))) {
+            park(phone, "AOA probe or identity transfer refused");
+        }
+    }
+
+    unsigned observe() {
+        UsbPhone current;
+        const bool present = readUsbDevice(setup_.sysfs, target_.port, current);
+        const bool original = present && sameEnumeration(current, target_);
+        const uint32_t elapsed = host_.nowMs() - transitionSince_;
+        if (present && !original &&
+            (!samePort(target_, current) || !compatibleSerial(target_, current) ||
+             (transition_ == Transition::Switch && !current.accessory) ||
+             (transition_ == Transition::Reset && (target_.serial.empty() || target_.serial != current.serial)))) {
+            park(current, "device returned with contradictory evidence after USB action");
+            transition_ = Transition::None;
+            target_ = UsbPhone();
+            return setup_.turnMs;
+        }
+        AccessoryEndpoints endpoints;
+        if (present && !original &&
+            (!current.accessory || readAccessoryEndpoints(setup_.sysfs, current.port, endpoints))) {
+            ELOG("UsbLoop", "%s: observed return after %u ms", current.port.c_str(), elapsed);
+            target_ = current;
+            failures_ = sessions_ = 0;
+            transition_ = Transition::None;
+            return 0;
+        }
+        if (elapsed >= setup_.returnMs) {
+            ELOG("UsbLoop", "%s: no correlated return after %u ms", target_.port.c_str(), elapsed);
+            if (present && (transition_ == Transition::Reset || !target_.accessory || !original)) {
+                park(current, "USB action observation expired");
+            }
+            transition_ = Transition::None;
+            return setup_.turnMs;
+        }
+        return 20;
     }
 
     const UsbLoopSetup& setup_;
     UsbHost& host_;
-    std::map<std::string, ProbeRetry> probeRetries_;
-    std::map<std::string, KnownPhone> known_;
-    UsbBridge* bridge_;
-    std::string bridgePort_;
-    uint32_t bridgeStart_;
-    bool bridgeKnown_;
-    std::set<std::string> knownSwitch_;  // switches backed by a successful protocol response
-    // A phone's switch requests taken with no accessory back, by port: for the phone at that address.
-    struct Unanswered {
-        unsigned address, asks;
-        Unanswered() : address(0), asks(0) {}
-    };
-
-    struct PortCounts {
-        unsigned resets, silent, claimTries, askFailures;
-        PortCounts() : resets(0), silent(0), claimTries(0), askFailures(0) {}
-    };
-
-    std::set<std::string> ours_;                 // ports whose accessory this loop made, or reset
-    std::map<std::string, unsigned> stale_;      // vanished addresses still visible in sysfs
-    std::map<std::string, unsigned> leftAlone_;  // port and address of the devices not to touch again
-    std::map<std::string, Unanswered> unanswered_;
-    std::map<std::string, PortCounts> counts_;
-    uint32_t quietSince_;
-    bool quiet_;  // just after a reset: the bus is not looked at
-    uint32_t emptySince_;
-    bool empty_;  // no phone at the last look
-    std::map<std::string, UsbPhone> observed_;
+    std::unique_ptr<UsbBridge> bridge_;
+    UsbPhone target_;
+    Transition transition_ = Transition::None;
+    uint32_t episodeSince_ = 0, bridgeSince_ = 0, transitionSince_ = 0;
+    unsigned failures_ = 0, sessions_ = 0, openingMinor_ = 0;
+    bool stale_ = false, reswitched_ = false, reset_ = false, ambiguous_ = false;
+    int watch_ = -1;
+    std::map<std::string, UsbPhone> parked_;
+    bool haveSnapshot_ = false;
+    int lastScanError_ = 0;
+    std::vector<std::string> lastSnapshot_;
 };
 
 }  // namespace

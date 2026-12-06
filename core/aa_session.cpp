@@ -82,6 +82,16 @@ AASession::AASession(Clock clock, void* clockData)
       codedModel_(nullptr),
       longestSilenceMs_(0),
       goodbye_(false),
+      discoveryReady_(false),
+      endReason_(End::None),
+      startup_(Startup::Version),
+      wired_(false),
+      stageSince_(0),
+      wiredActivity_(0),
+      wiredPingAt_(0),
+      wiredPingToken_(0),
+      requestedMinor_(0),
+      wiredOpeningMinor_(0),
       lastReceivedMs_(0),
       connectedMs_(0),
       givenUp_(false),
@@ -216,7 +226,7 @@ void AASession::resetCounters() {
     plainKindsFull_ = false;
 }
 
-bool AASession::start(int client_fd) {
+bool AASession::start(int client_fd, bool wired, unsigned wiredOpeningMinor) {
     MutexLock lifecycle(lifecycleLock_);
     // A session still there (the phone came back before its silence was noticed, or one that ended and was never
     // joined): wake it and join it. Clearing the flag first keeps its thread from running the ended callback; it runs
@@ -259,6 +269,13 @@ bool AASession::start(int client_fd) {
     lastReceivedMs_ = 0;  // the previous thread is joined
     givenUp_ = false;
     versionTaken_ = false;
+    wired_ = wired;
+    wiredOpeningMinor_ = wiredOpeningMinor;
+    startup_ = Startup::Version;
+    openingReply_.clear();
+    wiredActivity_ = wiredPingAt_ = wiredPingToken_ = 0;
+    discoveryReady_ = false;
+    endReason_ = End::None;
     rxBuf_.resize(kRxBufferSize);
     rxPos_ = rxEnd_ = 0;
     txRecords_.clear();
@@ -269,6 +286,7 @@ bool AASession::start(int client_fd) {
     setRunning(true);
     if (pthread_create(&thread_, nullptr, &AASession::threadMain, this) != 0) {
         perror("[AASession] Failed to spawn session thread");
+        endReason_ = End::Io;
         setRunning(false);
         closeSocket();
         thread_ = 0;
@@ -297,8 +315,11 @@ void* AASession::threadMain(void* self) {
 void AASession::run() {
     connectedMs_ = nowMs();
     printf("[AASession] Protocol thread active on fd %d.\n", socket_);
-    printf("[AASession] Sending VersionRequest (v%u.%u)...\n", kVersionMajor, kVersionMinor);
-    if (!sendPlain(channel::kControl, message::versionRequest())) {
+    if (!wired_) {
+        printf("[AASession] Sending VersionRequest (v%u.%u)...\n", kVersionMajor, kVersionMinor);
+    }
+    if (!(wired_ ? requestWiredVersion(wiredOpeningMinor_ ? 1 : 6, wiredOpeningMinor_ ? wiredOpeningMinor_ : 1)
+                 : sendPlain(channel::kControl, message::versionRequest()))) {
         printf("[AASession] Error: Failed to send VersionRequest.\n");
         finish();
         TlsClient::cleanupThread();
@@ -336,6 +357,17 @@ void AASession::run() {
 
 void AASession::finish() {
     inbox_.stopLocation();
+    if (wired_) {
+        if (!running()) {
+            endReason_ = End::Stopped;
+        } else if (startup_ == Startup::FinalVersion && endReason_ == End::None) {
+            endReason_ = requestedMinor_ == 6 ? End::Lower16 : End::Lower12;
+        } else if (endReason_ == End::None) {
+            endReason_ = End::Io;
+        }
+        printf("[AASession] wired ended in stage %u, cause %u, after %llu ms\n", static_cast<unsigned>(startup_),
+               static_cast<unsigned>(endReason_.load()), static_cast<unsigned long long>(nowMs() - connectedMs_));
+    }
     // This thread alone closes the socket, whether the session ended by itself or stop() asked; the ended callback
     // runs only in the first case.
     const bool endedByItself = clearRunning();
@@ -347,6 +379,59 @@ void AASession::finish() {
 
 // ---- the wire -----------------------------------------------------------------------------------------------------
 
+bool AASession::drainWiredInput() {
+    // Drop complete frames before sending a request. Never scan arbitrary bytes for a plausible header.
+    Message pending(rxBuf_.begin() + rxPos_, rxBuf_.begin() + rxEnd_);
+    rxPos_ = rxEnd_ = 0;
+    assembler_.clear();
+    const uint64_t begin = nowMs();
+    size_t total = pending.size();
+    while (running() && nowMs() - begin < 250 && total <= 128 * 1024) {
+        size_t used = 0;
+        while (pending.size() - used >= frame::kHeaderSize) {
+            const FrameHeader head = decodeFrameHeader(pending.data() + used);
+            if (head.flags & 0xf0) {
+                endReason_ = End::Framing;
+                return false;
+            }
+            const size_t size = frame::kHeaderSize + (head.announcesSize() ? frame::kTotalSizeSize : 0) + head.length;
+            if (size > pending.size() - used) {
+                break;
+            }
+            used += size;
+        }
+        pending.erase(pending.begin(), pending.begin() + used);
+        pollfd p = {socket_, POLLIN, 0};
+        const int ready = poll(&p, 1, 25);
+        if (ready == 0 && pending.empty()) {
+            return true;
+        }
+        if (ready < 0 && errno != EINTR) {
+            break;
+        }
+        if (ready > 0) {
+            const ssize_t n = recv(socket_, rxBuf_.data(), rxBuf_.size(), MSG_DONTWAIT | MSG_TRUNC);
+            if (n <= 0 || static_cast<size_t>(n) > rxBuf_.size()) {
+                break;
+            }
+            total += static_cast<size_t>(n);
+            pending.insert(pending.end(), rxBuf_.begin(), rxBuf_.begin() + n);
+        }
+    }
+    endReason_ = End::Framing;
+    return false;
+}
+
+bool AASession::requestWiredVersion(unsigned major, unsigned minor) {
+    if (!drainWiredInput()) {
+        return false;
+    }
+    requestedMinor_ = minor;
+    stageSince_ = nowMs();
+    printf("[AASession] wired VersionRequest %u.%u\n", major, minor);
+    return sendPlain(channel::kControl, message::versionRequest(major, minor));
+}
+
 bool AASession::receiveExactly(uint8_t* to, size_t size) {
     size_t got = 0;
     uint64_t lastDataMs = nowMs();
@@ -355,14 +440,36 @@ bool AASession::receiveExactly(uint8_t* to, size_t size) {
     const int wakeFd = inbox_.wakeFd();
     // The car input and our pings are sent from this loop: a send that fails there ends it too.
     while (got < size && running() && !sendBroken_) {
+        const bool settingUp = wired_ && startup_ != Startup::Running;
+        if (settingUp && nowMs() - stageSince_ >= (startup_ == Startup::Tls ? 10000u : 5000u)) {
+            printf("[AASession] wired startup stage %u expired after %llu ms\n", static_cast<unsigned>(startup_),
+                   static_cast<unsigned long long>(nowMs() - stageSince_));
+            endReason_ =
+                startup_ == Startup::FinalVersion ? (requestedMinor_ == 6 ? End::Lower16 : End::Lower12) : End::Silent;
+            return false;
+        }
+        if (wired_ && !settingUp) {
+            const uint64_t now = nowMs();
+            if (wiredPingToken_ && now - wiredPingAt_ >= kSilenceMs - kPingAfterMs) {
+                endReason_ = End::Silent;
+                return false;
+            }
+            if (!wiredPingToken_ && now - wiredActivity_ >= kPingAfterMs) {
+                wiredPingToken_ = monotonicUs() | 1;
+                wiredPingAt_ = now;
+                if (!sendSealed(channel::kControl, message::pingRequest(wiredPingToken_))) {
+                    return false;
+                }
+            }
+        }
         // Checked at every turn, data or not: bytes that trickle in keep the silence from ever counting.
-        if (!tls_.established() && nowMs() - connectedMs_ >= kTlsDeadlineMs) {
+        if (!wired_ && !tls_.established() && nowMs() - connectedMs_ >= kTlsDeadlineMs) {
             printf("[AASession] TLS still not established %u s after the connection: session ends.\n",
                    static_cast<unsigned>(kTlsDeadlineMs / 1000));
             return false;
         }
         // Car input (touches, rotary, mic, focus) preempts buffered frames so it never waits behind a Wi-Fi burst.
-        if (inbox_.hasPending()) {
+        if (!settingUp && inbox_.hasPending()) {
             inbox_.emptyWake();
             sendCarInput();
             if (!running() || sendBroken_) {
@@ -392,7 +499,7 @@ bool AASession::receiveExactly(uint8_t* to, size_t size) {
             fds[1].revents = 0;
             nfds = 2;
         }
-        const int ready = poll(fds, nfds, 1000);
+        const int ready = poll(fds, nfds, settingUp ? 100 : 1000);
         if (ready < 0) {
             if (errno == EINTR) {
                 continue;
@@ -401,7 +508,9 @@ bool AASession::receiveExactly(uint8_t* to, size_t size) {
         }
         if (ready > 0 && nfds == 2 && (fds[1].revents & POLLIN)) {
             inbox_.emptyWake();
-            sendCarInput();
+            if (!settingUp) {
+                sendCarInput();
+            }
             if (!running() || sendBroken_) {
                 return false;
             }
@@ -410,25 +519,32 @@ bool AASession::receiveExactly(uint8_t* to, size_t size) {
             // Silence is measured on the clock: car input wakes this loop far more often than once a second.
             const uint64_t now = nowMs();
             const uint64_t silentMs = now - lastDataMs;
-            if (silentMs >= kSilenceMs) {
+            if (!wired_ && silentMs >= kSilenceMs) {
                 printf(
                     "[AASession] No data from phone for %u s (%u pings of ours unanswered): treating session as "
                     "dead.\n",
                     static_cast<unsigned>(silentMs / 1000), unanswered);
+                endReason_ = End::Silent;
                 return false;
             }
-            if (silentMs >= kPingAfterMs && (!lastPingMs || now - lastPingMs >= kPingEveryMs) && askPhone(silentMs)) {
+            if (!wired_ && silentMs >= kPingAfterMs && (!lastPingMs || now - lastPingMs >= kPingEveryMs) &&
+                askPhone(silentMs)) {
                 lastPingMs = now;
                 ++unanswered;
             }
             continue;
         }
-        const bool direct = (size - got) >= rxBuf_.size();
-        const ssize_t n = direct ? recv(fd, to + got, size - got, 0) : recv(fd, &rxBuf_[0], rxBuf_.size(), 0);
+        const bool direct = !wired_ && (size - got) >= rxBuf_.size();
+        const ssize_t n =
+            direct ? recv(fd, to + got, size - got, 0) : recv(fd, &rxBuf_[0], rxBuf_.size(), wired_ ? MSG_TRUNC : 0);
         if (n < 0 && errno == EINTR) {
             continue;
         }
         if (n <= 0) {
+            return false;
+        }
+        if (wired_ && static_cast<size_t>(n) > rxBuf_.size()) {
+            endReason_ = End::Framing;
             return false;
         }
         lastDataMs = nowMs();
@@ -466,7 +582,7 @@ bool AASession::sendExactly(const uint8_t* data, size_t size) {
         if (n < 0 && errno == EINTR) {
             continue;
         }
-        if (n <= 0) {
+        if (n <= 0 || (wired_ && static_cast<size_t>(n) != size)) {
             const int error = n < 0 ? errno : 0;
             sendBroken_ = true;
             if (running()) {  // not stop() or start() shutting the socket down
@@ -539,6 +655,10 @@ AASession::Received AASession::receive(uint8_t& channel, Message& wire, Message&
         return kLost;
     }
     FrameHeader header = decodeFrameHeader(raw);
+    if (wired_ && (header.flags & 0xf0)) {
+        endReason_ = End::Framing;
+        return kLost;
+    }
     channel = header.channel;
     g_trail.stage = kTrailFrame;
     g_trail.channel = channel;
@@ -572,6 +692,9 @@ AASession::Received AASession::receive(uint8_t& channel, Message& wire, Message&
     }
     g_trail.stage = kTrailDecrypt;
     const bool encrypted = header.encrypted();
+    if (wired_ && encrypted && !tls_.established()) {
+        return kNothing;
+    }
     if (encrypted) {
         const bool opened = tls_.open(wire.data(), wire.size(), plain);
         if (tls_.broken()) {
@@ -579,6 +702,7 @@ AASession::Received AASession::receive(uint8_t& channel, Message& wire, Message&
             // the frame gave a message first: its next record failed its check, or was the phone's close_notify.
             printf("[AASession] Encrypted frame on channel %u (%u bytes) broke TLS: session ends.\n", channel,
                    header.length);
+            endReason_ = End::Tls;
             return kLost;
         }
         if (!opened) {
@@ -618,6 +742,10 @@ AASession::Received AASession::receive(uint8_t& channel, Message& wire, Message&
     }
     if (outcome != MessageAssembler::kComplete) {
         if (outcome != MessageAssembler::kPending) {
+            if (wired_ && outcome != MessageAssembler::kRestOfLost && tls_.established()) {
+                endReason_ = End::Framing;
+                return kLost;
+            }
             ackDropped(header);
         }
         return kNothing;
@@ -631,7 +759,7 @@ AASession::Received AASession::receive(uint8_t& channel, Message& wire, Message&
         return kNothing;
     }
     // The phone's navigation carries street names, which say where the driver is: its bytes are never logged.
-    if (logged && channel != channel::kNavigation) {
+    if (!wired_ && logged && channel != channel::kNavigation) {
         printHead(message);
     }
     if (!tls_.established()) {
@@ -639,8 +767,19 @@ AASession::Received AASession::receive(uint8_t& channel, Message& wire, Message&
             notePlain(channel, message, true);
             return kNothing;
         }
+    } else if (wired_ && !encrypted) {
+        return kNothing;
     } else if (!encrypted && versionTaken_) {
         notePlain(channel, message, false);  // logged; handled as before until car logs say what phones send
+    }
+    if (wired_ && encrypted) {
+        wiredActivity_ = nowMs();
+        if (startup_ == Startup::Discovery &&
+            (channel != channel::kControl ||
+             (messageId(message) != msg::kDiscoveryRequest && messageId(message) != msg::kPingRequest &&
+              messageId(message) != msg::kByeByeRequest))) {
+            return kNothing;
+        }
     }
     return kMessage;
 }

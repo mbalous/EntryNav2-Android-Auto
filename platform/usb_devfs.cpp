@@ -84,9 +84,6 @@ public:
         UsbTransfer* transfer = static_cast<UsbTransfer*>(urb->usercontext);
         transfer->status = urb->status;
         size_t done = urb->actual_length > 0 ? static_cast<size_t>(urb->actual_length) : 0;
-        if (done > transfer->data.size()) {
-            done = transfer->data.size();
-        }
         transfer->done = done;
         transfer->request = nullptr;
         flying_.erase(urb);
