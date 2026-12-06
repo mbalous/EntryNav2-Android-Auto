@@ -22,7 +22,7 @@ if [ "${1:-}" = "--sdk" ]; then
     trap 'rm -rf -- "$work"' EXIT
     tar -C "$project" --exclude='*.o' --exclude='*.d' --exclude='*.so' \
         -cf - Makefile VERSION core platform hmiapp tools tests/host.mk | tar -C "$work" -xf -
-    sdk_run=("${run[@]}" -v "$work:/work" entrynav2-sdk:4.7)
+    sdk_run=("${run[@]}" --network none -v "$work:/work" entrynav2-sdk:4.7)
     "${sdk_run[@]}" "$@" SYSROOT=/opt/sdk
     for file in entry-aad aa-supervisor hmiapp/libEntryAad.so; do
         if [ ! -f "$work/$file" ]; then

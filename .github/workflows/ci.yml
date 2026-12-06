@@ -13,102 +13,97 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  linux:
-    name: Style, content and PC tests
+  host:
+    name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
-    container: debian:12
+    container: debian:12@sha256:1d04200c2ece1d4d75a2a6f8e11ebce7d86a2ae28b34bb2c9cbb3ee9f4953e75
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Style, content and PC tests
+            mode: normal
+            target: check
+            fetch-depth: 0 # verify_repo.py reads every commit
+          - name: PC sanitizers (ASan, UBSan, leaks)
+            mode: sanitized
+            target: test-host-sanitizers
+            fetch-depth: 1
     env:
       CCACHE_MAXSIZE: 150M
       HOST_CACHE: ccache
     steps:
       - name: Install the tools
+        env:
+          CHECK_TARGET: ${{ matrix.target }}
         run: |
+          packages=(ca-certificates ccache g++ gcc git libssl-dev make)
+          if [[ "$CHECK_TARGET" == check ]]; then
+            packages+=(dbus libdbus-1-dev pkg-config protobuf-compiler python3 python3-protobuf python3-venv)
+          fi
           apt-get update
-          apt-get install -y --no-install-recommends ca-certificates ccache dbus g++ gcc git libdbus-1-dev libssl-dev make \
-            pkg-config protobuf-compiler python3 python3-protobuf python3-venv shellcheck
+          apt-get install -y --no-install-recommends "${packages[@]}"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0 # verify_repo.py reads every commit
+          fetch-depth: ${{ matrix.fetch-depth }}
+          persist-credentials: false
       - name: Install style tools
+        if: matrix.target == 'check'
         run: |
           python3 -m venv /opt/style
           /opt/style/bin/pip install --quiet --constraint requirements-dev.txt clang-format ruff
       - name: Restore host compiler cache
-        id: host-cache
+        id: compiler-cache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .ccache
-          key: ccache-debian12-${{ runner.arch }}-normal-${{ hashFiles('Makefile', 'tests/host.mk') }}-${{ github.sha }}
-          restore-keys: ccache-debian12-${{ runner.arch }}-normal-${{ hashFiles('Makefile', 'tests/host.mk') }}-
-      - name: Style, content and PC tests
-        id: host-tests
+          key: ccache-debian12-${{ runner.arch }}-${{ matrix.mode }}-${{ github.sha }}
+          restore-keys: ccache-debian12-${{ runner.arch }}-${{ matrix.mode }}-
+      - name: Run ${{ matrix.name }}
+        id: host-check
+        env:
+          CHECK_TARGET: ${{ matrix.target }}
+          STYLE_TOOLS: /opt/style/bin
         run: |
           git config --global --add safe.directory "$PWD"
           export CCACHE_DIR="$PWD/.ccache"
           ccache --zero-stats
-          make -j"$(nproc)" --output-sync=target check STYLE_TOOLS=/opt/style/bin
+          make -j"$(nproc)" --output-sync=target "$CHECK_TARGET" STYLE_SHELLCHECK=
       - name: Host compiler cache statistics
-        if: always() && steps.host-tests.outcome != 'skipped'
+        if: "!cancelled() && steps.host-check.outcome != 'skipped'"
         run: CCACHE_DIR="$PWD/.ccache" ccache --show-stats
       - name: Save host compiler cache
-        if: github.event_name == 'push' && steps.host-cache.outputs.cache-hit != 'true'
+        if: github.event_name == 'push' && steps.compiler-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .ccache
-          key: ${{ steps.host-cache.outputs.cache-primary-key }}
+          key: ${{ steps.compiler-cache.outputs.cache-primary-key }}
 
-  sanitizers:
-    name: PC sanitizers (ASan, UBSan, leaks)
+  arm-sdk:
+    name: ARM link-only SDK
     runs-on: ubuntu-24.04
-    container: debian:12
-    timeout-minutes: 15
-    env:
-      CCACHE_MAXSIZE: 150M
-      HOST_CACHE: ccache
-    steps:
-      - name: Install the tools
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends ca-certificates ccache g++ git libssl-dev make
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Restore sanitizer compiler cache
-        id: sanitizer-cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: .ccache
-          key: ccache-debian12-${{ runner.arch }}-sanitized-${{ hashFiles('Makefile', 'tests/host.mk') }}-${{ github.sha }}
-          restore-keys: ccache-debian12-${{ runner.arch }}-sanitized-${{ hashFiles('Makefile', 'tests/host.mk') }}-
-      - name: PC tests with ASan, UBSan and LSan
-        id: sanitizer-tests
-        run: |
-          export CCACHE_DIR="$PWD/.ccache"
-          ccache --zero-stats
-          make -j"$(nproc)" --output-sync=target test-host-sanitizers
-      - name: Sanitizer compiler cache statistics
-        if: always() && steps.sanitizer-tests.outcome != 'skipped'
-        run: CCACHE_DIR="$PWD/.ccache" ccache --show-stats
-      - name: Save sanitizer compiler cache
-        if: github.event_name == 'push' && steps.sanitizer-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: .ccache
-          key: ${{ steps.sanitizer-cache.outputs.cache-primary-key }}
-
-  arm-compile:
-    name: ARM compile (GCC 4.7)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Install ELF inspection tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends binutils python3-pyelftools
+      - name: Test ARM ELF contract checks
+        run: /usr/bin/python3 -m unittest discover -s tests -p test_sdk.py
       - name: Build the public ARM toolchain
         run: docker build -t entrynav2-tc:4.7 toolchain
-      - name: Compile ARM objects without the car sysroot
+      - name: Compile ARM objects with GCC 4.7 and no car sysroot
         run: |
-          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" entrynav2-tc:4.7 sh -exc '
+          docker run --rm --network none --user "$(id -u):$(id -g)" -v "$PWD:/work" entrynav2-tc:4.7 sh -exc '
             arm-linux-gnueabihf-g++ --version
             test "$(arm-linux-gnueabihf-g++ -dumpmachine)" = arm-linux-gnueabihf
             version=$(dpkg-query -W -f="\${Version}" g++-4.7-arm-linux-gnueabihf)
@@ -119,26 +114,55 @@ jobs:
             make -j"$(getconf _NPROCESSORS_ONLN)" compile-arm
             arm-linux-gnueabihf-objdump -f platform/main.o tools/aa_supervisor.o hmiapp/entry_aa_app.o
           '
-
-  arm-sdk:
-    name: ARM link-only SDK
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install ELF inspection tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends binutils python3-pyelftools
-      - name: Test ARM ELF contract checks
-        run: /usr/bin/python3 -m unittest discover -s tests -p test_sdk.py
       - name: Build ARM SDK and binaries
         run: |
-          docker build -t entrynav2-tc:4.7 toolchain
           docker build -f toolchain/Dockerfile.sdk -t entrynav2-sdk:4.7 toolchain
-          HU_ROOTFS=/nonexistent-rootfs bash toolchain/tc.sh --sdk make -j4 all
+          HU_ROOTFS=/nonexistent-rootfs bash toolchain/tc.sh --sdk make -j"$(nproc)" all
       - name: Check ARM ELF contracts
         run: |
           /usr/bin/python3 tools/verify_sdk.py
           /usr/bin/python3 -m unittest discover -s tests -p test_sdk_artifact.py
+
+  static-validation:
+    name: Static validation (advisory)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install analyzers
+        id: tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang clang-tidy clang-tools cppcheck g++-arm-linux-gnueabihf shellcheck
+      - name: Prepare ARM analysis inputs
+        id: arm-inputs
+        run: |
+          docker build -t entrynav2-tc:4.7 toolchain
+          docker run --rm --network none entrynav2-tc:4.7 tar -C /opt -cf - hdr-armhf | tar -xf - -C "$RUNNER_TEMP"
+          # Use the actual Make recipes without compiling or duplicating the source inventory.
+          make -Bn compile-arm hmiapp/live_data_app.o \
+            'CXX=clang++ --target=arm-linux-gnueabihf' "HDR_ROOT=$RUNNER_TEMP/hdr-armhf/usr" |
+            jq -Rn --arg directory "$PWD" \
+              '[inputs | capture("^(?<command>clang\\+\\+ .* -c (?<file>[^ ]+) -o [^ ]+)$") | .directory = $directory]' \
+              > "$RUNNER_TEMP/compile_commands.json"
+          git ls-files 'core/*.cpp' 'platform/*.cpp' 'hmiapp/*.cpp' 'tools/*.cpp' | sort > "$RUNNER_TEMP/arm-sources"
+          jq -r '.[].file' "$RUNNER_TEMP/compile_commands.json" | sort | diff -u "$RUNNER_TEMP/arm-sources" -
+      - name: cppcheck
+        if: ${{ !cancelled() && steps.arm-inputs.outcome == 'success' }}
+        run: |
+          cppcheck --project="$RUNNER_TEMP/compile_commands.json" --platform=unix32 --library=posix \
+            --enable=warning,portability --error-exitcode=1 -j"$(nproc)"
+      - name: clang-tidy
+        if: ${{ !cancelled() && steps.arm-inputs.outcome == 'success' }}
+        run: |
+          checks='-*,clang-analyzer-*,bugprone-sizeof-expression,bugprone-suspicious-memset-usage'
+          checks+=',bugprone-too-small-loop-variable,bugprone-use-after-move,bugprone-misplaced-widening-cast,bugprone-signed-char-misuse'
+          checks+=',concurrency-mt-unsafe,cppcoreguidelines-pro-type-member-init'
+          run-clang-tidy -p "$RUNNER_TEMP" -j "$(nproc)" -checks="$checks" \
+            -warnings-as-errors='*' -header-filter='/(core|platform|hmiapp|tools)/'
+      - name: ShellCheck
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        run: make shellcheck
 

@@ -63,7 +63,7 @@ LIFECYCLE_OBJ = $(PLATFORM_OBJ) platform/evo_touch.o platform/evo_knob.o platfor
 
 VIDEO_LIBS = -l:libxsvideo.so.4 -l:libdrm_omap.so.1 -l:libdrm.so.2 -lpthread -lrt
 
-.PHONY: all compile-arm daemon hmiapp dev-tools check style clean verify_core verify_binary verify_wireless verify_repo package-local \
+.PHONY: all compile-arm daemon hmiapp dev-tools check style shellcheck clean verify_core verify_binary verify_wireless verify_repo package-local \
         test-arm-all test-pb-arm-build test-sdr-arm-build test-kombi-arm-build \
         test-session-silence-arm-build test-presentation-arm-build test-wireless-lifecycle-arm-build \
         test-gps-arm-build test-supervisor-arm-build test-hmiapp-arm-build test-spawn-arm-build test-lm-cli-arm-build \
@@ -153,9 +153,11 @@ package-local:
 STYLE_TOOLS ?=
 RUFF ?= $(if $(STYLE_TOOLS),$(STYLE_TOOLS)/ruff,ruff)
 SHELLCHECK ?= shellcheck
-style:
+STYLE_SHELLCHECK ?= shellcheck
+style: $(STYLE_SHELLCHECK)
 	python3 tools/format_sources.py --check $(if $(STYLE_TOOLS),--tools $(STYLE_TOOLS))
 	$(RUFF) check .
+shellcheck:
 	$(SHELLCHECK) -s sh -S style .githooks/pre-push
 	$(SHELLCHECK) -S style toolchain/tc.sh
 	$(SHELLCHECK) -s sh -S style toolchain/make-sdk-stubs.sh
