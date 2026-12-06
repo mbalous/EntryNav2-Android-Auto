@@ -107,7 +107,7 @@ bool AASession::onControl(uint16_t id, const Message& message) {
         case msg::kDiscoveryRequest:
             if (wired_) {
                 pb::FieldReader reader(bodyOf(message), bodySize(message));
-                pb::Field field;
+                pb::Field field = {};
                 while (reader.next(field)) {
                 }
                 if (reader.malformed()) {
@@ -163,10 +163,10 @@ bool AASession::onVersion(const Message& message) {
         printf("[AASession] another VersionResponse from the phone: ignored, TLS goes on\n");
         return true;
     }
+    const unsigned major = (message[2] << 8) | message[3];
+    const unsigned minor = (message[4] << 8) | message[5];
+    const unsigned status = (message[6] << 8) | message[7];
     if (wired_) {
-        const unsigned major = (message[2] << 8) | message[3];
-        const unsigned minor = (message[4] << 8) | message[5];
-        const unsigned status = (message[6] << 8) | message[7];
         printf("[AASession] wired VersionResponse %u.%u, status %u\n", major, minor, status);
         const bool validVersion = major > 0 && major < 0x8000 && minor < 0x8000;
         const bool coversOpening = major > 6 || (major == 6 && minor >= 1);
@@ -191,8 +191,7 @@ bool AASession::onVersion(const Message& message) {
         stageSince_ = nowMs();
     }
     versionTaken_ = true;
-    printf("[AASession] >>> VersionResponse: Major=%u, Minor=%u, Status=%u\n", (message[2] << 8) | message[3],
-           (message[4] << 8) | message[5], (message[6] << 8) | message[7]);
+    printf("[AASession] >>> VersionResponse: Major=%u, Minor=%u, Status=%u\n", major, minor, status);
     std::vector<uint8_t> hello;
     if (tls_.start() && tls_.hello(hello)) {
         if (!sendPlain(channel::kControl, message::tlsHandshake(hello)) && wired_) {
