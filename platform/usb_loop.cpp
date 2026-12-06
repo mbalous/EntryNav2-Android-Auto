@@ -185,7 +185,7 @@ private:
     void logScan(int error, size_t candidates, std::vector<std::string>& diagnostics) {
         if (error) {
             if (error != lastScanError_) {
-                ELOG("UsbLoop", "USB sysfs scan unreadable: errno %d (%s)", error, strerror(error));
+                ELOG("UsbLoop", "USB sysfs scan unreadable: errno %d", error);
             }
             lastScanError_ = error;
             return;

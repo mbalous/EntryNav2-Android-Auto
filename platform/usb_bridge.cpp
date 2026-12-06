@@ -38,15 +38,14 @@ UsbBridge::UsbBridge(UsbDevice* device, const AccessoryEndpoints& endpoints, int
       bus_(bus),
       address_(address),
       socket_(socketFd),
+      wake_{-1, -1},
       thread_(0),
       started_(false),
       stop_(false),
       finished_(false),
       end_(End::None),
       fromPhone_(0),
-      toPhone_(0) {
-    wake_[0] = wake_[1] = -1;
-}
+      toPhone_(0) {}
 
 UsbBridge::~UsbBridge() {
     stop_ = true;
