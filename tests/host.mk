@@ -58,6 +58,7 @@ $(eval $(call host-program,evo-check-host,tools/evo_check.cpp platform/alps_spp.
         platform/evo_process.cpp,dbus,$$(HOST_DBUS_LIBS)))
 $(eval $(call host-program,test-evo-capture,tools/evo_capture.cpp))
 $(eval $(call host-test,aa-frame,core/aa_frame.cpp))
+$(eval $(call host-test,played-acks))
 $(eval $(call host-test,session-phone,$(SESSION_SRC),session,-lssl -lcrypto))
 $(eval $(call host-test,parsers,platform/alps_spp_codec.cpp platform/evo_ap_config.cpp))
 $(eval $(call host-test,alps-spp,platform/alps_spp.cpp platform/alps_spp_codec.cpp platform/evo_process.cpp,dbus,$$(HOST_DBUS_LIBS)))
@@ -80,6 +81,7 @@ $(eval $(call host-test,supervisor,platform/alps_spp_codec.cpp platform/usb_acce
 $(eval $(call host-test,evo-ilm,platform/evo_ilm.cpp platform/evo_process.cpp))
 $(eval $(call host-test,video-presentation,platform/evo_video.cpp))
 $(eval $(call host-test,evo-input,platform/evo_touch.cpp platform/evo_knob.cpp platform/vmost_client.cpp,,-ldl))
+$(eval $(call host-test,car-vehicle,platform/car_vehicle.cpp platform/vmost_client.cpp,,-ldl))
 $(eval $(call host-test,evo-control,platform/evo_control.cpp))
 $(eval $(call host-test,peek-timing,platform/peek_timing.cpp))
 $(eval $(call host-test,volume-state))
@@ -87,7 +89,10 @@ $(eval $(call host-test,sdr-g20,core/sdr_builder.cpp platform/evo_sdr_sensors.cp
 $(eval $(call host-test,evo-sdr,core/sdr_builder.cpp platform/evo_sdr_sensors.cpp,core))
 $(eval $(call host-test,evo-wlan,platform/evo_wlan.cpp platform/vmost_client.cpp,,-ldl))
 $(eval $(call host-test,evo-reboot,platform/evo_reboot.cpp platform/vmost_client.cpp,,-ldl))
-$(eval $(call host-test,evo-mic,platform/evo_mic.cpp,,-ldl))
+$(eval $(call host-test,evo-mic,platform/evo_mic.cpp platform/car_mic.cpp,,-ldl))
+$(eval $(call host-test,car-mic,platform/car_mic.cpp))
+$(eval $(call host-test,audio-routes))
+$(eval $(call host-test,car-audio,platform/car_audio.cpp platform/evo_audio_out.cpp,,-ldl))
 $(eval $(call host-test,spawn-attr))
 $(eval $(call host-test,popup-peek))
 $(eval $(call host-test,hold-machine,hmiapp/hold_machine.cpp))
@@ -148,6 +153,7 @@ HOST_RUN_evo-input = $< $(call host-fake,fake-vmostclient)
 HOST_RUN_evo-reboot = $< $(call host-fake,fake-vmostclient)
 HOST_RUN_evo-wlan = $< $(call host-fake,fake-vmostclient) $(call host-fake,fake-vmostclient-nosym)
 HOST_RUN_evo-mic = $< $(call host-fake,fake-libasound)
+HOST_RUN_car-audio = $< $(call host-fake,fake-libasound)
 HOST_RUN_wireless-phone = $< tests/fixtures/wireless_phone.golden
 
 define host-run
@@ -159,13 +165,14 @@ endef
 HOST_UNITS = evo-elf evo-input evo-control peek-timing volume-state volume-pill sdr-g20 evo-sdr spawn-attr popup-peek \
              hold-machine child-reaper idrive-touch vtable-check posted-task pending-restart guard-file \
              phone-audio-recall log-profile kept-log log-copy update-package update-install update-flow pb aa-messages \
-             tcp-server wifi-link wireless-phone wireless-listen crash-handler fd-hygiene security-fs evo-reboot
-HOST_ONLY_UNITS = spp-snapshot supervisor evo-ilm video-presentation evo-wlan evo-mic no-inherit
+             tcp-server wifi-link wireless-phone wireless-listen crash-handler fd-hygiene security-fs evo-reboot \
+             car-vehicle audio-routes
+HOST_ONLY_UNITS = spp-snapshot supervisor evo-ilm video-presentation evo-wlan evo-mic no-inherit car-mic car-audio
 HOST_KOMBI_UNITS = kombi-phone kombi-display kombi-graph kombi-guide kombi-client kombi-nav kombi-golden kombi-most \
                    kombi-offer
 HOST_USB_UNITS = usb-accessory usb-bridge usb-loop
 HOST_RUNS = $(HOST_UNITS) $(HOST_ONLY_UNITS) $(HOST_KOMBI_UNITS) $(HOST_USB_UNITS) \
-            aa-frame session-phone parsers alps-spp bmw-guidance media-recall evo-gps evo-capture evo-touch-live
+            aa-frame played-acks session-phone parsers alps-spp bmw-guidance media-recall evo-gps evo-capture evo-touch-live
 
 HOST_PREREQS_alps-spp = $(HOST_BUILD)/evo-check-host
 HOST_PREREQS_evo-ilm = $(HOST_BUILD)/evo-check-host
@@ -173,9 +180,10 @@ HOST_PREREQS_evo-input = $(HOST_BUILD)/fake-vmostclient.so
 HOST_PREREQS_evo-reboot = $(HOST_BUILD)/fake-vmostclient.so
 HOST_PREREQS_evo-wlan = $(HOST_BUILD)/fake-vmostclient.so $(HOST_BUILD)/fake-vmostclient-nosym.so
 HOST_PREREQS_evo-mic = $(HOST_BUILD)/fake-libasound.so
+HOST_PREREQS_car-audio = $(HOST_BUILD)/fake-libasound.so
 $(foreach test,$(HOST_RUNS),$(eval $(call host-run,$(test),$(HOST_PREREQS_$(test)))))
 
-test-frame-host: run-host-aa-frame
+test-frame-host: run-host-aa-frame run-host-played-acks
 test-session-host: run-host-session-phone
 test-parsers: run-host-parsers
 test-spp-host: run-host-alps-spp
@@ -188,7 +196,7 @@ test-gps-host: run-host-evo-gps
 test-capture-host: run-host-evo-capture
 test-touch-live: run-host-evo-touch-live
 
-.PHONY: run-host-idrive-lookups run-host-update-release run-host-docs run-host-make-db run-host-verify-repo
+.PHONY: run-host-idrive-lookups run-host-update-release run-host-docs run-host-make-db run-host-verify-repo run-host-rhmi-ids
 run-host-idrive-lookups:
 	python3 tests/test_idrive_lookups.py
 run-host-update-release: $(call host-bin,update-package)
@@ -199,10 +207,12 @@ run-host-make-db:
 	python3 tests/test_make_db.py
 run-host-verify-repo:
 	python3 tests/test_verify_repo.py
+run-host-rhmi-ids:
+	python3 tests/test_rhmi_ids.py
 
 test-host: test-parsers test-spp-host test-kombi-host test-gps-host test-capture-host test-usb-host test-media-host \
            test-frame-host test-session-host $(addprefix run-host-,$(HOST_UNITS) $(HOST_ONLY_UNITS)) \
-           run-host-idrive-lookups run-host-update-release run-host-docs run-host-make-db run-host-verify-repo
+           run-host-idrive-lookups run-host-update-release run-host-docs run-host-make-db run-host-verify-repo run-host-rhmi-ids
 
 # Non-PIE test binaries avoid GCC ASan startup collisions without disabling ASLR.
 test-host-sanitizers:

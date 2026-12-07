@@ -31,8 +31,10 @@ struct CarBatch {
     std::vector<TouchEventOut> touches;
     std::vector<CarKey> keys;
     FocusRequest focus;
-    bool keyframe;      // the decoder lost a video frame since the last turn
-    bool nightChanged;  // the phone started night mode and the car changed since the last event
+    bool keyframe;         // the decoder lost a video frame since the last turn
+    bool audioLoss;        // the car took the sound back since the last turn (sound through Android Auto)
+    bool nightChanged;     // the phone started night mode and the car changed since the last event
+    bool guidanceChanged;  // the car's own navigation started or stopped guiding since the last turn
     std::vector<std::vector<uint8_t>> microphone;
 };
 
@@ -53,7 +55,10 @@ public:
     void postRotary(uint32_t keycode, int delta);
     void postFocus(bool projected);
     void postKeyframeRequest();  // a video frame was lost: the session decides whether to ask the phone
+    void postAudioLoss();        // the phone is to pause its media: the car took the sound back
     void postNight(bool night);  // kept across sessions
+    // The car's own navigation guides or not: kept across sessions, the session woken on a change only.
+    void postCarGuidance(bool guiding);
     void postLocation(const CarLocation& location);
     void postMicrophone(const uint8_t* pcm, size_t size);
 
@@ -67,12 +72,14 @@ public:
     void deferFocus(FocusRequest focus);
     FocusRequest takeFocus();
     int nightState();  // -1 not known yet, 0 day, 1 night
+    bool carGuides();  // the car's own navigation guides (postCarGuidance)
     void bindInput();  // the phone bound the input channel: car input is accepted from now on
     void startNightMode();
     void startLocation(uint32_t periodMs);
     void setMicrophoneOpen(bool open);
     void stopLocation();
-    // A new phone: everything of the previous session is forgotten but the car's day or night and last position.
+    // A new phone: everything of the previous session is forgotten but the car's day or night, its own navigation's
+    // guidance and its last position.
     void reset();
 
 private:
@@ -90,8 +97,10 @@ private:
     unsigned keyDrops_, rotaryDrops_;
     FocusRequest focus_;
     bool keyframe_;
+    bool audioLoss_;
     int night_;
     bool nightStarted_, nightChanged_;
+    bool carGuides_, guidanceChanged_;
     LocationFeed location_;
     bool microphoneOpen_;
     std::vector<std::vector<uint8_t>> microphone_;

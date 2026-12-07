@@ -17,7 +17,7 @@
 CXX       = arm-linux-gnueabihf-g++
 SYSROOT  ?= /sysroot
 ARCH      = -march=armv7-a -mfpu=neon -mfloat-abi=hard
-CXXFLAGS ?= -std=gnu++0x -O2 -Wall -Wextra -fstack-protector $(ARCH)
+CXXFLAGS ?= -std=gnu++0x -O2 -Wall -Wextra -fstack-protector $(ARCH) $(ARM_EXTRA_CXXFLAGS)
 CPPFLAGS += -D_FORTIFY_SOURCE=2 -Iplatform -Icore -Icore/include
 HDR_ROOT ?= /opt/hdr-armhf/usr
 CPPFLAGS += -I$(HDR_ROOT)/include -I$(HDR_ROOT)/include/arm-linux-gnueabihf
@@ -45,9 +45,9 @@ USB_OBJ = $(USB_SRC:.cpp=.o)
 DAEMON_SRC = platform/alps_spp.cpp platform/alps_spp_codec.cpp platform/evo_ap.cpp \
              platform/evo_ap_config.cpp platform/evo_spp_snapshot.cpp platform/evo_touch.cpp platform/evo_knob.cpp \
              platform/vmost_client.cpp platform/evo_control.cpp platform/evo_sdr_sensors.cpp platform/evo_mic.cpp \
-             $(KOMBI_SRC) platform/evo_bmw_guidance.cpp platform/evo_pill.cpp \
-             platform/peek_timing.cpp platform/wireless_loop.cpp platform/service_app.cpp platform/main.cpp \
-             platform/wifi_link.cpp $(USB_SRC)
+             platform/car_audio.cpp platform/car_mic.cpp platform/evo_audio_out.cpp $(KOMBI_SRC) platform/evo_bmw_guidance.cpp \
+             platform/evo_pill.cpp platform/peek_timing.cpp platform/wireless_loop.cpp platform/service_app.cpp \
+             platform/main.cpp platform/wifi_link.cpp platform/car_vehicle.cpp $(USB_SRC)
 DAEMON_OBJ = $(CORE_OBJ) $(DAEMON_SRC:.cpp=.o)
 SUPERVISOR_OBJ = tools/aa_supervisor.o platform/evo_spp_snapshot.o platform/alps_spp.o platform/alps_spp_codec.o \
             platform/evo_ilm.o platform/evo_process.o platform/evo_ap.o platform/evo_ap_config.o platform/evo_wlan.o \
@@ -58,8 +58,9 @@ CAPTURE_OBJ = tools/evo_capture.o
 ARM_OBJ = $(sort $(DAEMON_OBJ) $(PLATFORM_OBJ) $(SUPERVISOR_OBJ) $(CHECK_OBJ) $(CAPTURE_OBJ))
 # The service's modules tests/test_wireless_lifecycle.cpp links around its fake Alps link and handshake.
 LIFECYCLE_OBJ = $(PLATFORM_OBJ) platform/evo_touch.o platform/evo_knob.o platform/vmost_client.o platform/evo_control.o \
-                platform/evo_mic.o platform/evo_pill.o $(KOMBI_OBJ) platform/evo_bmw_guidance.o platform/peek_timing.o \
-                platform/wifi_link.o $(USB_OBJ)
+                platform/evo_mic.o platform/car_audio.o platform/car_mic.o platform/evo_audio_out.o platform/evo_pill.o $(KOMBI_OBJ) \
+                platform/evo_bmw_guidance.o platform/peek_timing.o \
+                platform/wifi_link.o platform/car_vehicle.o $(USB_OBJ)
 
 VIDEO_LIBS = -l:libxsvideo.so.4 -l:libdrm_omap.so.1 -l:libdrm.so.2 -lpthread -lrt
 
@@ -67,7 +68,8 @@ VIDEO_LIBS = -l:libxsvideo.so.4 -l:libdrm_omap.so.1 -l:libdrm.so.2 -lpthread -lr
         test-arm-all test-pb-arm-build test-sdr-arm-build test-kombi-arm-build \
         test-session-silence-arm-build test-presentation-arm-build test-wireless-lifecycle-arm-build \
         test-gps-arm-build test-supervisor-arm-build test-hmiapp-arm-build test-spawn-arm-build test-lm-cli-arm-build \
-        test-phone-arm-build test-usb-arm-build test-wifi-arm-build test-update-arm-build test-media-arm-build
+        test-phone-arm-build test-usb-arm-build test-wifi-arm-build test-update-arm-build test-media-arm-build \
+        test-audio-arm-build test-vehicle-arm-build
 all: daemon aa-supervisor hmiapp
 
 %.o: %.cpp
@@ -145,8 +147,7 @@ verify_wireless:
 ARM_JOBS ?= 4
 package-local:
 	bash toolchain/tc.sh make -j$(ARM_JOBS) all
-	python3 tools/verify_binary.py
-	python3 tools/verify_wireless.py
+	$(MAKE) verify_binary verify_wireless
 	python3 tools/package_release.py --unsigned
 
 # Style tools: on the PATH, or in STYLE_TOOLS (a folder holding clang-format and ruff, e.g. a virtual environment's bin).
@@ -170,7 +171,7 @@ include tests/host.mk
 test-arm-all: dev-tools test-pb-arm-build test-sdr-arm-build test-kombi-arm-build test-session-silence-arm-build test-media-arm-build \
               test-presentation-arm-build test-wireless-lifecycle-arm-build test-gps-arm-build test-supervisor-arm-build \
               test-hmiapp-arm-build test-spawn-arm-build test-lm-cli-arm-build test-phone-arm-build \
-              test-usb-arm-build test-wifi-arm-build test-update-arm-build
+              test-usb-arm-build test-wifi-arm-build test-update-arm-build test-audio-arm-build test-vehicle-arm-build
 
 # The stand-in vMOST library (tests/fake_vmostclient.c) for the ARM tests that load it: input and evo-reboot.
 tests/fake-vmostclient-arm.so: tests/fake_vmostclient.c
@@ -185,6 +186,17 @@ test-update-arm-build: tests/fake-vmostclient-arm.so
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) tests/test_update_flow.cpp -o tests/test-update-flow-arm $(LDSHLIB)
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) tests/test_evo_reboot.cpp platform/evo_reboot.cpp platform/vmost_client.cpp \
 	    -o tests/test-evo-reboot-arm $(LDSHLIB) -ldl -lrt
+
+# Sound through Android Auto: the car's routes, and the outputs on a stand-in libasound (tests/fake_libasound.c).
+tests/fake-libasound-arm.so: tests/fake_libasound.c
+	arm-linux-gnueabihf-gcc $(ARCH) -std=c99 -Wall -Wextra -Werror -shared -fPIC -Wl,-soname,libasound.so.2 $< -o $@
+test-audio-arm-build: tests/fake-libasound-arm.so
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) tests/test_audio_routes.cpp -o tests/test-audio-routes-arm $(LDSHLIB)
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) tests/test_played_acks.cpp -o tests/test-played-acks-arm $(LDSHLIB)
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) tests/test_car_audio.cpp platform/car_audio.cpp platform/evo_audio_out.cpp \
+	    -o tests/test-car-audio-arm $(LDSHLIB) -lpthread -ldl -lrt
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) tests/test_car_mic.cpp platform/car_mic.cpp -o tests/test-car-mic-arm $(LDSHLIB) \
+	    -lpthread -lrt
 
 test-pb-arm-build:
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) tests/test_pb.cpp -o tests/test-pb-arm $(LDSHLIB) -lrt
@@ -202,6 +214,11 @@ test-lm-cli-arm-build:
 
 test-gps-arm-build:
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) tests/test_evo_gps.cpp -o tests/test-evo-gps-arm $(LDSHLIB) -lrt
+
+# The car's wheel speed and engine type (Vehicle 0x05.00) read on a fake vMOST connection.
+test-vehicle-arm-build:
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) tests/test_car_vehicle.cpp platform/car_vehicle.cpp platform/vmost_client.cpp \
+	    -o tests/test-car-vehicle-arm $(LDSHLIB) -lpthread -ldl -lrt
 
 test-supervisor-arm-build:
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) tests/test_spp_snapshot.cpp platform/evo_spp_snapshot.cpp -o tests/test-spp-snapshot-arm $(LDSHLIB)

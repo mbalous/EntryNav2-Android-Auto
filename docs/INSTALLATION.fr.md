@@ -37,7 +37,7 @@ ancienne, suivre celle de l'archive (dans la 0.10.0, le superviseur s'appelle `e
 Depuis le PC, dans le dossier de l'archive :
 
 ```sh
-scp entrynav2-android-auto-0.13.0-rc.19-armhf.tar root@169.254.1.0:/tmp/
+scp entrynav2-android-auto-0.13.0-rc.23-armhf.tar root@169.254.1.0:/tmp/
 ssh root@169.254.1.0
 ```
 
@@ -49,7 +49,7 @@ encore écrit sur la mémoire flash.
 Rien n'est modifié pendant cette étape.
 
 ```sh
-V=0.13.0-rc.19
+V=0.13.0-rc.23
 cd /tmp && rm -rf entrynav2-android-auto-$V && tar -xf entrynav2-android-auto-$V-armhf.tar && cd entrynav2-android-auto-$V
 md5sum -c MD5SUMS
 head -n 1 /etc/version
@@ -108,13 +108,15 @@ cd / && md5sum -c /tmp/entrynav2-android-auto-$V/MD5SUMS
 
 Facultatif, la voiture annoncée au téléphone : le modèle et l'année qu'il affiche, et le carburant. Sans ce fichier,
 il affiche la série codée dans la voiture (par exemple « G20 » ou « F56 », « iDrive » si le codage ne la dit pas), 2019
-et essence : l'unité ne connaît pas le nom du modèle. La marque, BMW ou MINI, vient du codage de l'iDrive et ne se
+et le carburant du type de moteur de la voiture (essence, diesel ou électrique ; essence si la voiture n'en dit aucun) :
+l'unité ne connaît pas le nom du modèle. La marque, BMW ou MINI, vient du codage de l'iDrive et ne se
 règle pas ici. Le côté du conducteur, pour lequel Android Auto dispose son écran, vient
 aussi du codage de la voiture (voir plus bas pour l'imposer).
 
 Remplacer `MODELE` et `ANNEE` par ceux de la voiture (par exemple `320d` et `2020`, ou `Cooper S` et `2019`) ;
 24 caractères au plus pour le modèle : lettres sans accent, chiffres, espaces, `-`, `.` et `_`. Remplacer `CARBURANT`
-par `petrol` (essence) ou `diesel` ; une autre valeur garde l'essence.
+par `petrol` (essence) ou `diesel`, qui l'emportent sur le type de moteur de la voiture ; une autre valeur laisse celui
+de la voiture.
 
 ```sh
 mkdir -p /var/local/data/AA && printf 'model=MODELE\nyear=ANNEE\nfuel=CARBURANT\n' > /var/local/data/AA/vehicle
@@ -142,6 +144,11 @@ Android Auto peut aussi passer par un câble USB : cocher *Câble USB au lieu du
 Si la position bouge toute seule dans Android Auto quand la voiture est arrêtée, cocher *Utiliser le GPS du téléphone* :
 le téléphone garde alors son propre GPS au lieu de celui de la voiture. C'est aussi le bon choix pour une voiture sans
 navigation BMW d'usine, qui peut ne pas avoir d'antenne GPS.
+
+La case *Son par Android Auto (expérimental)*, décochée par défaut, fait jouer par la voiture la musique et le guidage
+du téléphone, comme ceux de CarPlay, au lieu du Bluetooth. Le son passe alors sans compression par le même Wi-Fi que
+l'image (environ 1,5 Mbit/s) : la laisser décochée si l'image sans fil rame déjà. Elle n'a pas encore été essayée en
+voiture : voir la [maintenance](MAINTENANCE.md#android-auto-sound-experimental) (en anglais) avant de la cocher.
 
 ## Mettre à jour
 

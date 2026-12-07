@@ -18,6 +18,9 @@
 
 #include "aa_session.hpp"
 #include "alps_spp.hpp"
+#include "car_audio.hpp"
+#include "car_mic.hpp"
+#include "car_vehicle.hpp"
 #include "evo_control.hpp"
 #include "evo_knob.hpp"
 #include "evo_mic.hpp"
@@ -86,6 +89,7 @@ public:
     static void micRequest(bool open, void* user);
     static void micData(const uint8_t* pcm, size_t len, void* user);
     static void navStatus(uint16_t msgId, const uint8_t* body, size_t len, void* user);
+    static void audioLoss(void* user);  // sound through Android Auto: the car took the sound back (vMOST thread)
     static void ended(void* user);
     static void connected(int fd, void* user);
     static void* wireless(void* user);  // thread: runWirelessLoop, then the failure the main loop sees
@@ -106,7 +110,11 @@ public:
     EvoKnob* knob;  // phone keys during a call; set by main() before the control thread starts
     AlpsSppLink bt;
     EvoVideo video;
+    CarAudio
+        carAudio;  // sound through Android Auto (the box); declared first: destroyed after the session posting to it
+    CarVehicle vehicle;  // wheel speed and engine type, on the controller reader; destroyed after the session asking it
     aa::AASession session;
+    CarMic carMic;                     // the Assistant's processed microphone (experimental): destroyed after mic
     EvoMic mic;                        // car mic for the Assistant (stopped before the session it posts to)
     evo::kombi::MostHud kombiMost;     // F-series cluster over MOST, on the controller reader (destroyed after kombi)
     evo::kombi::OfferTap kombiOffers;  // the KOMBI's announced guidance port (destroyed after kombi)

@@ -30,9 +30,12 @@ CarInbox::CarInbox()
       rotaryDrops_(0),
       focus_(kFocusNone),
       keyframe_(false),
+      audioLoss_(false),
       night_(-1),
       nightStarted_(false),
       nightChanged_(false),
+      carGuides_(false),
+      guidanceChanged_(false),
       microphoneOpen_(false) {
     pthread_mutex_init(&mutex_, nullptr);
     // Not optional, unlike touch: keys, the microphone and the video focus all reach the session through it.
@@ -162,6 +165,19 @@ void CarInbox::postNight(bool night) {
     }
 }
 
+void CarInbox::postCarGuidance(bool guiding) {
+    bool changed;
+    {
+        MutexLock lock(mutex_);
+        changed = guiding != carGuides_;
+        carGuides_ = guiding;
+        guidanceChanged_ = guidanceChanged_ || changed;
+    }
+    if (changed) {
+        wake();
+    }
+}
+
 void CarInbox::postLocation(const CarLocation& location) {
     bool started;
     {
@@ -191,6 +207,14 @@ void CarInbox::postMicrophone(const uint8_t* pcm, size_t size) {
     }
 }
 
+void CarInbox::postAudioLoss() {
+    {
+        MutexLock lock(mutex_);
+        audioLoss_ = true;
+    }
+    wake();
+}
+
 void CarInbox::take(CarBatch& batch) {
     batch.touches.clear();
     batch.keys.clear();
@@ -202,8 +226,12 @@ void CarInbox::take(CarBatch& batch) {
     focus_ = kFocusNone;
     batch.keyframe = keyframe_;
     keyframe_ = false;
+    batch.audioLoss = audioLoss_;
+    audioLoss_ = false;
     batch.nightChanged = nightChanged_ && nightStarted_;
     nightChanged_ = false;
+    batch.guidanceChanged = guidanceChanged_;
+    guidanceChanged_ = false;
     batch.microphone.swap(microphone_);
 }
 
@@ -229,6 +257,11 @@ FocusRequest CarInbox::takeFocus() {
 int CarInbox::nightState() {
     MutexLock lock(mutex_);
     return night_;
+}
+
+bool CarInbox::carGuides() {
+    MutexLock lock(mutex_);
+    return carGuides_;
 }
 
 void CarInbox::bindInput() {
@@ -270,6 +303,7 @@ void CarInbox::reset() {
     keyDrops_ = rotaryDrops_ = 0;
     focus_ = kFocusNone;
     keyframe_ = false;
+    audioLoss_ = false;
     nightStarted_ = nightChanged_ = false;
     location_.reset();
     microphoneOpen_ = false;
