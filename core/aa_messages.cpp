@@ -14,6 +14,7 @@ const uint32_t kStatusField = 1;     // the status of every plain response
 const uint32_t kTimestampField = 1;  // ping and input events
 const uint32_t kSetupMaxUnackedField = 2, kSetupConfigField = 3;
 const uint32_t kFocusModeField = 1, kFocusUnrequestedField = 2;
+const uint32_t kAudioFocusStateField = 1, kAudioFocusUnsolicitedField = 2;
 const uint32_t kAckSessionField = 1, kAckCountField = 2;
 const uint32_t kMicSessionField = 1, kMicStatusField = 2;
 const uint32_t kSensorValueField = 1;  // the single value of NightMode and DrivingStatus
@@ -124,8 +125,16 @@ Message audioFocusResponse(uint32_t state) {
     return statusOnly(msg::kAudioFocusResponse, state);
 }
 
-Message navigationFocusResponse() {
-    return statusOnly(msg::kNavigationFocusResponse, focus::kNavigationProjected);
+Message audioFocusLoss() {
+    Message m = withId(msg::kAudioFocusResponse);
+    pb::appendUint(m, kAudioFocusStateField, focus::kAudioLoss);
+    pb::appendUint(m, kAudioFocusUnsolicitedField, 1);
+    return m;
+}
+
+Message navigationFocus(bool projected) {
+    return statusOnly(msg::kNavigationFocusResponse,
+                      projected ? focus::kNavigationProjected : focus::kNavigationNative);
 }
 
 Message byeByeResponse() {
@@ -133,8 +142,12 @@ Message byeByeResponse() {
 }
 
 Message setupResponse() {
+    return setupResponse(kMaxUnacked);
+}
+
+Message setupResponse(uint32_t maxUnacked) {
     Message m = statusOnly(msg::kSetupResponse, kMediaStatusOk);
-    pb::appendUint(m, kSetupMaxUnackedField, kMaxUnacked);
+    pb::appendUint(m, kSetupMaxUnackedField, maxUnacked);
     pb::appendUint(m, kSetupConfigField, 0);
     return m;
 }

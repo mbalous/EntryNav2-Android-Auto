@@ -34,15 +34,16 @@ The car side of the Android Auto protocol, with nothing specific to BMW.
 | `aa_frame` | Splitting and reassembly of frames, bounded against hostile lengths |
 | `aa_messages` | Building the messages sent to the phone |
 | `aa_tls` | TLS encryption of the session (OpenSSL), objects owned through RAII |
-| `aa_input.hpp`, `car_inbox` | The car's touch events and keys, queue towards the session |
+| `aa_input.hpp`, `car_inbox` | The car's touch events and keys, queue towards the session; whether the car's own navigation guides, for the phone's navigation focus (`NATIVE` meanwhile) |
 | `pb.hpp` | Writing protobuf messages, bounded reading of what the phone sends |
 | `tcp_server` | Waiting for the phone's connection on the car's Wi-Fi |
 | `wireless_setup` | Bluetooth exchange that gives the Wi-Fi to the phone |
-| `sdr_builder` | Description of the car sent to the phone (driver's side and fuel included); the platform gives it the `vehicle` file and removes the missing sensors from it |
+| `sdr_builder` | Description of the car sent to the phone (driver's side and fuel included); the platform gives it the `vehicle` file and the car's fuel, and removes the missing sensors from it |
 | `car_location.hpp` | The car's position to the Android Auto sensor |
 | `crash_handler` | Trace of a crash, then the cleanup registered by the platform |
 | `display_plan.hpp` | Picture asked of the phone according to the screen size, and area shown |
 | `keyframe_request.hpp` | Lost video picture: when to ask the phone again for a full picture (not in the first 5 seconds, at most once per 10 s) |
+| `played_acks.hpp` | Android Auto sound: the phone's music acked once within 400 ms of what the car took, or a second after it came, with a window of 32 messages, so that the phone stays that far ahead of the car's clock (pure, tested on PC) |
 | `include/` | Template of the car's description, the unit's certificate |
 
 ## `platform/`: the EntryNav2
@@ -59,7 +60,7 @@ The car side of the Android Auto protocol, with nothing specific to BMW.
 | `evo_video`, `evo_ilm`, `omap_dmabuf` | Decoding and display of the video, management of its layer |
 | `evo_pill`, `volume_pill.hpp` | Volume overlay above Android Auto: Wayland client, drawing |
 | `volume_state.hpp` | What the overlay shows, like iDrive's bar: level of the front screen, change or volume key, mute by the audio button |
-| `evo_knob`, `evo_touch`, `input_mode.hpp` | Input: controller, keys, touchscreen |
+| `evo_knob`, `evo_touch`, `input_mode.hpp` | Input: controller, keys, touchscreen; the steering wheel's track buttons for the phone's music the car plays; iDrive's map key left to iDrive while the BMW navigation guides |
 | `ipv4_udp.hpp` | Datagrams of the read-only copies (touch, cluster announcements) and Wi-Fi interfaces to leave out |
 | `media_recall.hpp` | Double press on MEDIA: gesture, conditions, single-use request read by the iDrive app |
 | `vmost_client` | Access to the car's vMOST bus (controller, keys, Wi-Fi, restart), loaded at run time |
@@ -68,8 +69,14 @@ The car side of the Android Auto protocol, with nothing specific to BMW.
 | `car_brand.hpp` | Brand coded in iDrive (BMW or MINI): brand announced to the phone, edges of the screen hidden by the MINIs' round frame |
 | `driver_side.hpp` | Driver's side coded in the car (left- or right-hand drive), announced to the phone unless the `vehicle` file has a `side=` line |
 | `car_series.hpp` | Series coded in the car (G20, F56…), announced to the phone as the model unless the `vehicle` file has a `model=` line |
-| `evo_gps` | Passive reading of the car's GPS |
-| `evo_mic` | The car's microphone for the Assistant, read without blocking; reopened at most once per second after a failure |
+| `evo_gps` | Passive reading of the car's GPS; the car's wheel speed on each fix, as CarPlay sends it: the speed sent while it is fresh, the position held where the car stopped while it says 0 (tested on PC) |
+| `car_vehicle`, `wheel_speed.hpp` | The car's wheel speed (CarSpeed2, 1/64 km/h) and engine type (VehiclePartType) read from the Vehicle block `0x05` through the controller reader's vMOST connection, as CarPlay reads them: a copy and one read of each, nothing else sent; the engine type as the fuel told to the phone (tested on PC) |
+| `nav_coding.hpp` | Whether the car has BMW factory navigation, from its `coding/NAVIGATION` variant as CarPlay reads it; logged by the service and shown by `--compat` (pure, tested on PC) |
+| `evo_mic` | The car's microphone for the Assistant, read without blocking; reopened at most once per second after a failure. With `assistant-car-mic`, each request tries the car's processed microphone (`proxy_voip_in`) first, `mic1` instead when it is not granted, gives no sound within 1 s or is taken back; one line per request says which and why |
+| `car_mic` | The Assistant's microphone processed by the car (experimental, `assistant-car-mic`): `micin`'s VoIP scenario (`0xF9.09.200` type 2) asked through the controller reader's vMOST connection and given back at each request; never during a call (iDrive's status or `btmtel`'s downlink) or with CarPlay's routes in the ConnectionMaster's table; refused, silent or soundless: off until Android Auto restarts; a call's scenario that `micin` skipped for ours asked again after our stop (tested on PC) |
+| `car_audio` | Android Auto sound (experimental, `android-auto-sound`): the phone's music and prompts played by the car as CarPlay's are, its routes asked through the controller reader's vMOST connection, given back once the outputs are closed; checked at the start and at each session, Bluetooth otherwise or once the link is lost (tested on PC) |
+| `audio_routes.hpp` | The car's routes for that sound (ConnectionMaster `0x03`: `0x315` music, `0x31A` prompts), each following what is wanted of it: table read at the start, at each session and every 3 s while held, asked, held, lost to another source once listed, asked again when the car drops the music's with no source in its place, given back to the entertainment source they replaced, then checked in the table (pure, tested on PC) |
+| `evo_audio_out` | One of the car's ALSA outputs (`entertainment`, `carplay_alt`), opened only while the car's route is ours, closed at once without it and after 1.5 s without sound; a short tail started below ALSA's threshold; counts of what it was given and took, for the music's acks, and room for the phone's whole window |
 | `evo_wlan`, `evo_ap` | The car's Wi-Fi, switched on as CarPlay does |
 | `kept_log.hpp` | Service log kept on the data partition in the maintenance profile, bounded to 512 KB plus the old one |
 | `log_copy` | Logs copied to a USB stick from iDrive's menu (`aa-supervisor --copy-logs`); USB sticks mounted by the car |
@@ -91,7 +98,7 @@ The car side of the Android Auto protocol, with nothing specific to BMW.
 | `kombi_most` | Next maneuver on the F-series cluster, over MOST (`HUD_Terminal` block, `0x82`), through the controller reader's vMOST connection; only without an Ethernet cluster (tested on PC) |
 | `kombi_most_layout` | Fields of that cluster learned by listening to the BMW navigation during guidance (pictures, frame, texts sorted without being kept), and their `kombi-most-layout` file (tested on PC) |
 | `kombi_offer` | Port of the guidance service as the cluster announces it (SOME/IP discovery, port 30490), read through a read-only copy as for touch; without an announcement, the G20's 30502 (tested on PC) |
-| `evo_bmw_guidance` | Detection of BMW navigation under way, which keeps priority |
+| `evo_bmw_guidance` | Detection of BMW navigation under way, which keeps priority: the cluster arrows give way, the phone's navigation focus is the car's and iDrive's map key stays with iDrive (one guidance at a time, as iDrive keeps it with CarPlay) |
 
 ## `hmiapp/`: the iDrive app
 
@@ -102,11 +109,11 @@ The car side of the Android Auto protocol, with nothing specific to BMW.
 | `entry_aa_app.cpp` | The app itself: creation, menu, entry button, status poll every second |
 | `bmw_framework` | Declarations of BMW's app interface, virtual table hooks |
 | `hold_machine` | When to ask iDrive for the blank page under Android Auto (pure class, tested on PC) |
-| `pending_restart.hpp` | Restart of Android Auto when the USB cable box or the phone's GPS box changes while running (tested on PC) |
+| `pending_restart.hpp` | Restart of Android Auto when the USB cable, phone's GPS or Android Auto sound box changes while running (tested on PC) |
 | `service_link` | Starting the supervisor, commands to the service, stop, copying the logs and update from a USB stick |
 | `update_flow.hpp` | *Update from USB stick* row: check at the first press, installation at the second, Android Auto stopped before (and started again, once stopped, if nothing was installed), texts shown (pure class, tested on PC) |
 | `car_signals` | Reverse gear, calls, day and night, driving mode, read from iDrive |
-| `idrive_coding` | The car's coding read from iDrive when the app starts and written for the service: controller keys, brand (BMW or MINI), driver's side, series; the driving mode popup setting, read for the app; iDrive's touchscreen switch (`CHmiInputManager`) and the coding of its speed lock |
+| `idrive_coding` | The car's coding read from iDrive when the app starts and written for the service: controller keys, brand (BMW or MINI), driver's side, series, and the navigation variant (read from the car's persistence library, as CarPlay reads it); the driving mode popup setting, read for the app; iDrive's touchscreen switch (`CHmiInputManager`) and the coding of its speed lock |
 | `idrive_touch` | Touchscreen switched off for iDrive while Android Auto is on screen, with its blank page or without it (iDrive refused it over one of its screens), on units that keep the touch port to themselves (software 202402191339): the hidden iDrive no longer reacts to touches; never with the speed lock coded; switched back on when the picture goes or the app closes (tested on PC, `tests/test_idrive_touch.cpp`) |
 | `posted_task.hpp` | The app's deferred tasks marked while they run: iDrive lookups (HmiMain3D's per-thread cache) are refused in them, they would stop its thread (tested on PC, `tests/test_idrive_lookups.py` keeps these lookups in `idrive_coding`) |
 | `app_guards` | On/off switch, crash guard, automatic start, menu boxes |
@@ -138,9 +145,13 @@ The car side of the Android Auto protocol, with nothing specific to BMW.
 | `tests/test_kombi_offer.cpp` | Cluster announcements: the G20's offer and an F44's ports, end of offer, cut or damaged messages; a real copy on the loopback when the test runs as root |
 | `tests/test_peek_timing.cpp`, `tests/test_wireless_lifecycle.cpp` | Clearing of the picture, the service's Bluetooth then Wi-Fi life cycle |
 | `tests/test_volume_state.cpp` | Volume overlay: another source's level ignored, repeats, keys, mute |
-| `tests/test_evo_mic.cpp` | The car's microphone on a fake libasound (`tests/fake_libasound.c`): sound passed on, immediate stop with a silent or failed microphone, spaced reopening |
+| `tests/test_evo_mic.cpp` | The car's microphone on a fake libasound (`tests/fake_libasound.c`): sound passed on, immediate stop with a silent or failed microphone, spaced reopening, nothing but `mic1` without the processed microphone; with it and a stand-in reader answering for `micin`: `proxy_voip_in` read after the yes and the scenario stopped at the close, `mic1` on a refusal, no answer, zeros only, a busy loopback or a call |
+| `tests/test_car_mic.cpp` | The processed microphone's exchange with the car on a fake vMOST port: start and stop byte by byte, nothing asked during a call or with CarPlay's routes, refusal and silence keeping it off, always stopped (phone first, refused send, service stop), a call's scenario asked again, an earlier run's leftover, refused copies, no line without *Keep logs* |
+| `tests/test_played_acks.cpp` | Android Auto sound, the music's acks: within the lead of what was taken, oldest first; a second after it came; all at a stream's stop; counts that wrap; a laggy link simulated (100 to 300 ms round trips, a 400 ms stall): never dry, nothing dropped |
+| `tests/test_audio_routes.cpp` | Android Auto sound, the car's routes byte by byte: start and session checks, music asked and given back to the entertainment source it replaced, taken only once listed, dropped by the car and asked again but never over the driver's choice, refused, silent or slow car, a late answer of an ended session, prompts and their tail, giving back checked and repeated, a request vmostd refused, stop while asked, output that never opens; nothing due once what was due is taken |
+| `tests/test_car_audio.cpp` | Android Auto sound on a fake libasound and a fake ConnectionMaster: nothing opened before the car's yes, music, a short tail and a prompt played, output closed and the phone told when another source takes over, routes given back only with the outputs closed, link lost, vmostd refusing, the refusal lines; a phone held to its window on an output that plays on the clock |
 | `tests/test_wifi_link.cpp` | Wi-Fi quality: kernel messages, chip restarts and their reading thread, log line, connection given back at the end of the session |
-| `tests/test_pending_restart.cpp` | Restart of Android Auto when the USB cable box or the phone's GPS box changes while running |
+| `tests/test_pending_restart.cpp` | Restart of Android Auto when the USB cable, phone's GPS or Android Auto sound box changes while running |
 | `tests/test_guard_file.cpp` | Guards: starts of other days ignored, crash loop, night wake-ups of a parked car, iDrive restarted within one start, old lines, date moving back, cut line, file replaced at once |
 | `tests/test_phone_audio_recall.cpp` | The phone's calls and audio asked again, on the timelines of real logs: phone in the car, driver out for 3 minutes, car that connects them again by itself, phone's Bluetooth turned off then on, chosen drop, outside a session, phone back in range, clock that wraps around |
 | `tests/test_hold_machine.cpp` | iDrive's blank page: opening, automatic start, popups, modes, calls, keys |
@@ -149,6 +160,7 @@ The car side of the Android Auto protocol, with nothing specific to BMW.
 | `tests/test_no_inherit.cpp` | The service's connections and pipes closed for the programs it starts: a program started while listening does not keep the port |
 | `tests/test_update_package.cpp`, `tests/test_update_release.py` | Update archive: versions, hostile tar archives, list, signatures, the project's key; archive written by `package_release.py` read back by the car's code |
 | `tests/test_update_install.cpp`, `tests/test_update_flow.cpp` | Update from a USB stick on a fake car: check that changes nothing, installation, refusal without change, power cut after each rename finished by the journal; menu row |
+| `tests/test_car_vehicle.cpp`, `tests/test_evo_gps.cpp` | The Vehicle block on a fake vMOST connection: wheel speed and engine type decoded as CarPlay decodes them, the copy and the two reads only, freshness and scale, the fuel; the position held only while a fresh speed says 0, never on a stale, invalid or missing one |
 | `tests/test_evo_reboot.cpp` | Restart on a fake car and a fake clock: each answer of the unit's processor (accepted, pending, refused, vMOST error, none, from another tester) and the delay before the restart from before; vMOST session on a fake library; log in the maintenance profile only |
 | `make verify_binary verify_wireless` | ARM programs: libraries resolved on the car, checksums of the validated programs |
 | `tools/verify_repo.py`, `tools/verify_core.py` | Content of git: no password, no signing key, no compiled program, no BMW file; licence |

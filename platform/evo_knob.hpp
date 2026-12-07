@@ -19,8 +19,11 @@
 // stayed filtered out. When CCS35up stays silent, the same plain read is sent for C10 and C20 on E5.01
 // (aa::CcsProtocol, evo_ccs.hpp); a car that answers on CCS35up is sent nothing more.
 //
-// The connection is lent to one other user, the F-series cluster's guidance fields (kombi_most.hpp, VmostPeer): its
-// messages go to it, it ticks on this thread, and it says when it has a call to send, so the wait may be shorter.
+// The connection is lent to other users (VmostPeer), in the order added: the F-series cluster's guidance fields
+// (kombi_most.hpp), with sound through Android Auto the car's audio routes (car_audio.hpp), the car's wheel speed and
+// engine type (car_vehicle.hpp), and with the Assistant's processed microphone micin's scenario (car_mic.hpp). Their
+// messages go to them, they tick on this thread, and they say when they have a call to send, so the wait may be
+// shorter.
 #ifndef ENTRY_AAD_PLATFORM_EVO_KNOB_HPP
 #define ENTRY_AAD_PLATFORM_EVO_KNOB_HPP
 
@@ -59,6 +62,43 @@ void normalizePushButtons(const uint8_t* in, size_t n, uint8_t* prev, uint8_t* o
 const uint16_t kMflTelephoneFkt = 0x400;
 int decodeTelephoneButton(const VmostMsgView& m);
 
+// Steering wheel track rocker, ControlElementsMFL 0x15.02 fkt 0x511 SearchSwitch1. Status = one byte read in 0..3
+// (libhmil6services CPxyControlElementsMFL::CSearchSwitch1::onIncomingMessage): 0 released, 1 down, 2 up, 3 no
+// information. Returns that value, or -1 for anything else.
+const uint16_t kMflSearchFkt = 0x511;
+int decodeSearchSwitch(const VmostMsgView& m);
+
+// The track rocker as iDrive's skip service reads it (HmiMain3D CEntSkipService::onSearchSwitch1): the track changes
+// when the rocker comes back to 0, the way it was pushed (down: the previous track, up: the next); held kLongPressMs,
+// iDrive seeks instead (searchDownLong / searchUpLong) and changes no track; a status that says nothing (3) cancels
+// the push; a status equal to the last one is ignored. Seeking is not done here: a long push changes nothing.
+class TrackRocker {
+public:
+    static const uint32_t kLongPressMs = 1000;  // iDrive's own long-press timer
+
+    TrackRocker() : last_(0), since_(0) {}
+    // A status of the rocker (decodeSearchSwitch): the key for the phone, 0 for none.
+    uint32_t status(int state, uint32_t nowMs) {
+        if (state < 0 || state == last_) {
+            return 0;
+        }
+        const int pushed = last_;
+        last_ = state;
+        if (state == 1 || state == 2) {
+            since_ = nowMs;
+            return 0;
+        }
+        if (state == 0 && (pushed == 1 || pushed == 2) && nowMs - since_ < kLongPressMs) {
+            return pushed == 2 ? aa::AAK_MEDIA_NEXT : aa::AAK_MEDIA_PREVIOUS;
+        }
+        return 0;
+    }
+
+private:
+    int last_;        // the last status, 0 at first
+    uint32_t since_;  // when the rocker was pushed
+};
+
 // Volume buttons, as HmiMain3D's CDevVolumeControl reads them (libhmil6services):
 //   CECenterStack       MOST 0x15 instance 0x0C fkt 0xC01 AudioVolumeButtonCS, Status: AudioVolume(0..3), Steps
 //   ControlElementsMFL  MOST 0x15 instance 0x02 fkt 0x401 AudioVolumeButton,   Status: UWord, AudioVolume, Steps
@@ -89,8 +129,15 @@ public:
     bool start(InputMode mode, Callback cb, void* user);
     // The car's coding, read by the iDrive app (controller_layout.hpp): which key each button is. Before start().
     void setCoding(const aa::ControllerCoding& coding);
-    // The other user of the connection (the cluster's MOST guidance fields). Before start().
-    void setPeer(VmostPeer* peer) { peer_ = peer; }
+    // Another user of the connection (VmostPeer), kMaxPeers at most; false beyond. Before start().
+    static const int kMaxPeers = 4;
+    bool addPeer(VmostPeer* peer) {
+        if (!peer || nPeers_ >= kMaxPeers) {
+            return false;
+        }
+        peers_[nPeers_++] = peer;
+        return true;
+    }
     void setOwned(bool owned);  // keys are forwarded only while the Android Auto picture shows
     using VolumeCallback = void (*)(unsigned int, void*);
     void setVolumeCallback(VolumeCallback cb, void* user) {
@@ -109,6 +156,14 @@ public:
     void setAppKeyCallback(HardKeyCallback cb, void* user) {
         appKeyCb_ = cb;
         appKeyUser_ = user;
+    }
+    // The wheel's track rocker for the phone's music, while `playing` says the car plays it (sound through Android
+    // Auto: then iDrive's own skip goes to CarPlay's source, which has no phone). Not set, or false: the rocker stays
+    // with iDrive (Bluetooth audio: it skips there). Before start(): its status is read only then.
+    using TrackKeysQuery = bool (*)(void*);
+    void setTrackKeys(TrackKeysQuery playing, void* user) {
+        trackQuery_ = playing;
+        trackUser_ = user;
     }
     // Raw MEDIA state even while Android Auto is hidden; 7 cancels a gesture after another input.
     using MediaCallback = void (*)(unsigned, void*);
@@ -130,6 +185,9 @@ public:
     }
     // During a phone call (iDrive's call screen) COM and the steering wheel phone button stay with iDrive.
     void setPhoneToIdrive(bool v) { phoneToIdrive_ = v; }
+    // While the BMW navigation guides, iDrive's map key (MAP on a G controller, NAV on an F one: mapKeySlot) stays with
+    // iDrive, as iDrive keeps it from CarPlay then: its map, not the phone's navigation. Any thread.
+    void setMapToIdrive(bool v) { mapToIdrive_ = v; }
     void stop();
     void summary() const;
     void onMessage(const VmostMsgView& m);  // called from the vMOST callback, on our thread
@@ -152,6 +210,7 @@ private:
     int send(VmostMsgOut& m) override;
     int shadow(uint8_t fblock, uint8_t inst, bool on) override;
     void pump(int ms) override;
+    bool linked() override { return vmost_.linked(); }
 
     static void* threadMain(void* self);
     void run();
@@ -168,7 +227,8 @@ private:
     VmostClient vmost_;
     bool connected_;
     int fd_;
-    VmostPeer* peer_;
+    VmostPeer* peers_[kMaxPeers];
+    int nPeers_;
     unsigned gets_;
     uint8_t registered_[4];
     int nRegistered_;
@@ -189,7 +249,12 @@ private:
     MediaCallback mediaCb_;
     void* mediaUser_;
     std::atomic<bool> phoneToIdrive_;
+    std::atomic<bool> mapToIdrive_;
+    const char* mapKey_;  // the slot name of iDrive's map key on this car's controller (setCoding)
     bool telDown_;
+    TrackKeysQuery trackQuery_;
+    void* trackUser_;
+    TrackRocker rocker_;  // knob thread only
     uint8_t pushPrev_[8];
     unsigned volumeSteps_;
     aa::CcsDecoder decoder_;

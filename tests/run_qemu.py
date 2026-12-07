@@ -46,8 +46,13 @@ CASES = [
     ("wifi-link", "tests/test-wifi-link-arm", [], None),
     ("session-silence", "tests/test-session-silence-arm", [], None),
     ("gps-native", "tests/test-evo-gps-arm", [], None),
+    ("car-vehicle", "tests/test-car-vehicle-arm", [], None),
     ("video-presentation", "tests/test-video-presentation-arm", [], None),
     ("input", "tests/test-evo-input-arm", [str(ROOT / "tests/fake-vmostclient-arm.so")], None),
+    ("audio-routes", "tests/test-audio-routes-arm", [], None),
+    ("played-acks", "tests/test-played-acks-arm", [], None),
+    ("car-audio", "tests/test-car-audio-arm", [str(ROOT / "tests/fake-libasound-arm.so")], None),
+    ("car-mic", "tests/test-car-mic-arm", [], None),
     ("media-recall", "tests/test-media-recall-arm", [], None),
     ("supervisor", "tests/test-supervisor-arm", [], None),
     ("update-package", "tests/test-update-package-arm", [], None),
@@ -78,7 +83,7 @@ def passed(result, expected):
 def run_case(out, name, command, expected):
     start = monotonic()
     try:
-        result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=60)
+        result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, errors="replace", timeout=60)
         status = "PASS" if passed(result, expected) else f"FAIL (exit {result.returncode})"
         log = result.stdout + result.stderr
     except subprocess.TimeoutExpired as exc:

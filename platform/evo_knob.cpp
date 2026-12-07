@@ -92,6 +92,14 @@ int decodeTelephoneButton(const VmostMsgView& m) {
     return decodeMflButton(m, kMflTelephoneFkt);
 }
 
+int decodeSearchSwitch(const VmostMsgView& m) {
+    if (m.fblock != kVolumeFblock || m.inst != kVolumeMflInstance || m.fkt != kMflSearchFkt || m.op != 0xC || !m.data ||
+        m.len < 1 || m.data[0] > 3) {
+        return -1;
+    }
+    return m.data[0];
+}
+
 bool isAppKey(uint32_t k) {
     return k == aa::AAK_TEL || k == aa::AAK_NAVIGATION || k == aa::AAK_MEDIA;
 }
@@ -116,7 +124,7 @@ EvoKnob::EvoKnob()
       owned_(false),
       connected_(false),
       fd_(-1),
-      peer_(nullptr),
+      nPeers_(0),
       gets_(0),
       nRegistered_(0),
       nVolRegistered_(0),
@@ -135,7 +143,11 @@ EvoKnob::EvoKnob()
       mediaCb_(nullptr),
       mediaUser_(nullptr),
       phoneToIdrive_(false),
+      mapToIdrive_(false),
+      mapKey_(aa::CcsDecoder::slotName(aa::mapKeySlot(aa::defaultControllerCoding().gStyle))),
       telDown_(false),
+      trackQuery_(nullptr),
+      trackUser_(nullptr),
       volumeSteps_(0),
       otherProtocolLogged_(false),
       messages_(0),
@@ -154,7 +166,8 @@ EvoKnob::EvoKnob()
 //   NAV / MAP / MEDIA / COM  Android Auto's navigation (both NAV and MAP) / media / phone app (AA keys NAVIGATION
 //                      65538, MEDIA 65537, TEL 65540; not KEYCODE_CALL, which made the phone redial on the car). iDrive
 //                      switches screens too (it gets every key): the service keeps Android Auto up and the iDrive app
-//                      brings iDrive back at once.
+//                      brings iDrive back at once. While the BMW navigation guides, iDrive's map key is iDrive's
+//                      (setMapToIdrive).
 //   MENU               iDrive (Android Auto steps aside). OPTION: the Android Auto menu of the iDrive app.
 //   BACK               Android Auto's back.
 void configureHardKeys(aa::CcsDecoder& d) {
@@ -170,6 +183,7 @@ void configureHardKeys(aa::CcsDecoder& d) {
 
 void EvoKnob::setCoding(const aa::ControllerCoding& coding) {
     decoder_.setCoding(coding);
+    mapKey_ = aa::CcsDecoder::slotName(aa::mapKeySlot(coding.gStyle));
     ELOG("Knob",
          "controller keys as iDrive reads them on this car: %s controller (variant 0xb80 %s); older protocol "
          "0x08 = %s, 0x20 = %s, 0x40 = %s",
@@ -317,9 +331,11 @@ void EvoKnob::observeMedia(const VmostMsgView& m) {
 
 void EvoKnob::onMessage(const VmostMsgView& m) {
     ++messages_;
-    if (peer_ && peer_->wants(m)) {
-        peer_->onMessage(m);
-        return;
+    for (int i = 0; i < nPeers_; ++i) {
+        if (peers_[i]->wants(m)) {
+            peers_[i]->onMessage(m);
+            return;
+        }
     }
     if (m.fblock == kAudioMasterFblock) {  // volume level (copy of what the AudioMaster tells HmiMain3D)
         VolumeLevel level;
@@ -369,6 +385,15 @@ void EvoKnob::onMessage(const VmostMsgView& m) {
             }
         } else if (tel == 0) {
             telDown_ = false;
+        }
+        // The track rocker, for the phone's music the car plays: next or previous track, as iDrive skips.
+        const uint32_t track = trackQuery_ ? rocker_.status(decodeSearchSwitch(m), monoMs()) : 0;
+        if (track && mode_ == INPUT_FORWARD && cb_ && trackQuery_(trackUser_)) {
+            const char* what = track == aa::AAK_MEDIA_NEXT ? "WHEEL_NEXT" : "WHEEL_PREVIOUS";
+            if (++events_ <= 400) {
+                ELOG("Knob", "-> AA %s code=%u down=1 delta=0", what, track);
+            }
+            forwardKey(track, what);
         }
         // The steering wheel voice button stays with iDrive: it does not start Android Auto's Assistant.
         return;
@@ -426,9 +451,11 @@ void EvoKnob::onMessage(const VmostMsgView& m) {
         // A release whose press reached Android Auto follows it there, before anything else is decided: COM pressed
         // just before a call started must come up on the phone, not on iDrive's call screen.
         const bool releaseToPhone = ev[i].kind == 1 && !ev[i].down && takeHeld(ev[i].keycode);
-        // During a call, COM stays with iDrive's call screen (CarPlay does the same: ICallManager check).
+        // During a call, COM stays with iDrive's call screen (CarPlay does the same: ICallManager check); while the BMW
+        // navigation guides, iDrive's map key stays with iDrive's map (as CarPlay's "maps:" is not opened then).
         const bool localKey = !releaseToPhone && ev[i].kind == 1 &&
-                              (ev[i].keycode == 0 || (ev[i].keycode == aa::AAK_TEL && phoneToIdrive_));
+                              (ev[i].keycode == 0 || (ev[i].keycode == aa::AAK_TEL && phoneToIdrive_) ||
+                               (mapToIdrive_ && !strcmp(what, mapKey_)));
         if (localKey) {  // hard key left to iDrive (configureHardKeys)
             if (ev[i].down) {
                 ELOG("Knob", "key %s left to iDrive (not sent to AA)", what);
@@ -597,8 +624,17 @@ void EvoKnob::run() {
                 VmostMsgOut tm;
                 buildVmostGet(tm, kVolumeFblock, kVolumeMflInstance, kMflTelephoneFkt, dummy);
                 int tr = vmost_.send(&tm);
-                ELOG("Knob", "steering wheel phone button 15.%02x function 0x%03x: read (Get) %s (%d)",
-                     kVolumeMflInstance, kMflTelephoneFkt, tr == 0 ? "sent" : "not sent", tr);
+                // The track rocker's filter, only when the phone's music may need it (sound through Android Auto).
+                char track[48] = "";
+                if (trackQuery_) {
+                    VmostMsgOut sm;
+                    buildVmostGet(sm, kVolumeFblock, kVolumeMflInstance, kMflSearchFkt, dummy);
+                    const int sr = vmost_.send(&sm);
+                    snprintf(track, sizeof(track), "; track rocker 0x%03x: %s (%d)", kMflSearchFkt,
+                             sr == 0 ? "sent" : "not sent", sr);
+                }
+                ELOG("Knob", "steering wheel phone button 15.%02x function 0x%03x: read (Get) %s (%d)%s",
+                     kVolumeMflInstance, kMflTelephoneFkt, tr == 0 ? "sent" : "not sent", tr, track);
             }
         }
         // Volume level: same passive copy; the Get (record PosX 1, PosY 0, read-only) opens vmostd's filter for it.
@@ -624,8 +660,8 @@ void EvoKnob::run() {
             p.events = POLLIN;
             p.revents = 0;
             int wait = 100;
-            if (peer_) {
-                const int due = peer_->dueInMs(monoMs());
+            for (int i = 0; i < nPeers_; ++i) {
+                const int due = peers_[i]->dueInMs(monoMs());
                 wait = due < wait ? due : wait;
             }
             int r = poll(&p, 1, wait);
@@ -652,15 +688,19 @@ void EvoKnob::run() {
             if (protocol_.olderDue(monoMs())) {
                 readOlderProtocol();
             }
-            if (peer_) {
-                peer_->tick(monoMs(), *this);
+            for (int i = 0; i < nPeers_; ++i) {
+                peers_[i]->tick(monoMs(), *this);
             }
         }
-        if (!linkLost && dropped()) {
-            linkLost = true;
-        }
-        if (peer_ && !linkLost) {
-            peer_->finish(*this);
+        for (int i = 0; i < nPeers_; ++i) {
+            if (!linkLost && dropped()) {  // before the loop, or in a peer's last calls
+                linkLost = true;
+            }
+            if (linkLost) {
+                peers_[i]->connectionLost();
+            } else {
+                peers_[i]->finish(*this);
+            }
         }
         fd_ = -1;
     }

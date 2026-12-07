@@ -111,7 +111,8 @@ static size_t countOf(const std::string& s, const char* part) {
 }
 
 // What the F-series cluster's guidance fields do on the reader's connection (kombi_most.cpp): three copies asked in a
-// row at its first tick (MostHud::shadowAll), given back at the end (MostHud::unshadow).
+// row at its first tick (MostHud::shadowAll), given back at the end (MostHud::unshadow). Told when the connection is
+// lost instead, as the car's sound routes are (car_audio.cpp): it says so on the child's output.
 class CopyingPeer : public evo::VmostPeer {
 public:
     CopyingPeer() : ticks_(0) {}
@@ -129,6 +130,10 @@ public:
         port.shadow(0x52, 0x00, false);
         port.shadow(0x82, 0x00, false);
         port.shadow(0x02, 0x00, false);
+    }
+    void connectionLost() override {
+        printf("peer: connection lost\n");
+        fflush(stdout);
     }
 
 private:
@@ -171,7 +176,7 @@ static int runReader(const LinkCase& c, const char* lib, const std::string& sock
         {
             evo::EvoKnob knob;
             if (c.peer) {
-                knob.setPeer(&peer);
+                knob.addPeer(&peer);
             }
             if (!knob.start(evo::INPUT_OBSERVE, &ignoreKey, nullptr)) {
                 code = 3;
@@ -228,6 +233,7 @@ static void vmostLinkLost(const char* lib) {
         const size_t left = l.find("vmostd leaves");
         const bool ok = WIFEXITED(status) && WEXITSTATUS(status) == 0 && left != std::string::npos &&
                         countOf(l.substr(0, left), "send ") == 8 && l.find(c.shows) != std::string::npos &&
+                        (!c.peer || countOf(readText(out), "peer: connection lost\n") == 1) &&
                         countOf(l, "disconnect\n") == 1 && countOf(l.substr(left), "deregister") == 0 &&
                         countOf(l.substr(left), "register 82.00") == 0;
         if (!ok) {
@@ -250,9 +256,72 @@ static void vmostLinkLost(const char* lib) {
     rmdir(dir);
 }
 
+// The track rocker's filter: its Get (15.02.511) goes with the phone button's only when the knob has track keys
+// (sound through Android Auto); without them, the reads of before, nothing more.
+static bool g_musicPlays;
+static bool musicPlays(void*) {
+    return g_musicPlays;
+}
+static void trackRockerRead(const char* lib) {
+    char dir[] = "/tmp/entry-knob-track-XXXXXX";
+    CHECK(mkdtemp(dir));
+    const std::string sock = std::string(dir) + "/vmost_sockstream", log = std::string(dir) + "/vmost.log";
+    const int s = socket(AF_UNIX, SOCK_STREAM, 0);
+    CHECK(s >= 0);
+    sockaddr_un a;
+    memset(&a, 0, sizeof(a));
+    a.sun_family = AF_UNIX;
+    strncpy(a.sun_path, sock.c_str(), sizeof(a.sun_path) - 1);
+    CHECK(bind(s, reinterpret_cast<sockaddr*>(&a), sizeof(a)) == 0);
+    for (int withKeys = 0; withKeys < 2; ++withKeys) {
+        unlink(log.c_str());
+        fflush(stdout);
+        fflush(stderr);
+        const pid_t pid = fork();
+        if (pid == 0) {
+            const int fd = open("/dev/null", O_WRONLY);
+            if (fd >= 0) {
+                dup2(fd, STDOUT_FILENO);
+                close(fd);
+            }
+            setenv("FAKE_VMOST_LOG", log.c_str(), 1);
+            evo::setVmostForTest(sock.c_str(), lib);
+            int code = 3;
+            {
+                evo::EvoKnob knob;
+                if (withKeys) {
+                    knob.setTrackKeys(&musicPlays, nullptr);
+                }
+                if (knob.start(evo::INPUT_OBSERVE, &ignoreKey, nullptr)) {
+                    // The volume level's read comes last among the reads at the start.
+                    for (int i = 0; i < 500 && readText(log).find("20.00.c08") == std::string::npos; ++i) {
+                        usleep(10000);
+                    }
+                    code = readText(log).find("20.00.c08") == std::string::npos ? 4 : 0;
+                    knob.stop();
+                }
+            }
+            _exit(code);
+        }
+        int status = -1;
+        while (pid > 0 && waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+        }
+        const std::string l = readText(log);
+        CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+        CHECK(countOf(l, "send addr=ffff 15.02.400 op=1") == 1);
+        CHECK(countOf(l, "send addr=ffff 15.02.511 op=1") == (withKeys ? 1u : 0u));
+    }
+    close(s);
+    unlink(sock.c_str());
+    unlink(log.c_str());
+    rmdir(dir);
+    puts("PASS controller reader: the track rocker's read only with track keys (sound through Android Auto)");
+}
+
 int main(int argc, char** argv) {
     if (argc > 1) {
         vmostLinkLost(argv[1]);
+        trackRockerRead(argv[1]);
     }
     evo::InputMode mode;
     CHECK(evo::parseInputMode(nullptr, mode) && mode == evo::INPUT_OFF);
@@ -721,6 +790,79 @@ int main(int argc, char** argv) {
             rec.apps = appsBefore;
             rec.locals = localsBefore;
         }
+        // While the BMW navigation guides, iDrive's map key stays with iDrive (its map, as iDrive keeps it from
+        // CarPlay): MAP on a G controller, whose NAV still opens Android Auto's navigation. A MAP held when the
+        // guidance starts is released to Android Auto, where its press went. Otherwise MAP opens Android Auto's
+        // navigation.
+        {
+            const int before = rec.n, appsBefore = rec.apps, localsBefore = rec.locals;
+            uint8_t kMap[7] = {0, 0, 0, 0, 0, 0, 1};
+            pv.data = kMap;
+            kk.onMessage(pv);
+            pv.data = k0;
+            kk.onMessage(pv);
+            CHECK(rec.n == before + 2 && rec.e[before].keycode == aa::AAK_NAVIGATION && rec.e[before].down == 1 &&
+                  rec.apps == appsBefore + 1 && !strcmp(rec.appKey, "MAP") && rec.locals == localsBefore);
+            kk.setMapToIdrive(true);
+            pv.data = kMap;
+            kk.onMessage(pv);
+            pv.data = k0;
+            kk.onMessage(pv);
+            CHECK(rec.n == before + 2 && rec.apps == appsBefore + 1 && rec.locals == localsBefore + 1 &&
+                  !strcmp(rec.localKey, "MAP"));
+            pv.data = kNav;
+            kk.onMessage(pv);
+            pv.data = k0;
+            kk.onMessage(pv);
+            CHECK(rec.n == before + 4 && rec.e[before + 2].keycode == aa::AAK_NAVIGATION &&
+                  rec.apps == appsBefore + 2 && !strcmp(rec.appKey, "NAV") && rec.locals == localsBefore + 1);
+            kk.setMapToIdrive(false);
+            pv.data = kMap;
+            kk.onMessage(pv);
+            kk.setMapToIdrive(true);  // the guidance starts while MAP is held
+            pv.data = k0;
+            kk.onMessage(pv);
+            CHECK(rec.n == before + 6 && rec.e[before + 4].down == 1 && rec.e[before + 5].down == 0 &&
+                  rec.e[before + 5].keycode == aa::AAK_NAVIGATION && rec.locals == localsBefore + 1);
+            kk.setMapToIdrive(false);  // it ended: MAP opens Android Auto's navigation again
+            pv.data = kMap;
+            kk.onMessage(pv);
+            pv.data = k0;
+            kk.onMessage(pv);
+            CHECK(rec.n == before + 8 && rec.e[before + 6].keycode == aa::AAK_NAVIGATION &&
+                  rec.e[before + 6].down == 1 && rec.locals == localsBefore + 1 && !strcmp(rec.appKey, "MAP"));
+            rec.n = before;
+            rec.apps = appsBefore;
+            rec.locals = localsBefore;
+        }
+        // An F controller: iDrive's map key is its NAV (iDrive's code 17), left to iDrive the same way.
+        {
+            Rec fr;
+            memset(&fr, 0, sizeof(fr));
+            evo::EvoKnob kf;
+            aa::ControllerCoding f = aa::defaultControllerCoding();
+            f.known = true;
+            f.gStyle = false;
+            kf.setCoding(f);
+            kf.attachForTest(evo::INPUT_FORWARD, &Rec::ev, &fr);
+            kf.setOwned(true);
+            kf.setHardKeyCallback(&Rec::local, &fr);
+            kf.setAppKeyCallback(&Rec::app, &fr);
+            kf.setMapToIdrive(true);
+            pv.data = k0;
+            kf.onMessage(pv);
+            pv.data = kNav;
+            kf.onMessage(pv);
+            pv.data = k0;
+            kf.onMessage(pv);
+            CHECK(fr.n == 0 && fr.apps == 0 && fr.locals == 1 && !strcmp(fr.localKey, "NAV"));
+            kf.setMapToIdrive(false);
+            pv.data = kNav;
+            kf.onMessage(pv);
+            pv.data = k0;
+            kf.onMessage(pv);
+            CHECK(fr.n == 2 && fr.e[0].keycode == aa::AAK_NAVIGATION && fr.apps == 1 && fr.locals == 1);
+        }
         // An ignored controller instance must not change the state retained for status 7 (no information).
         const int beforeForeign = rec.n;
         pv.inst = 5;
@@ -779,6 +921,76 @@ int main(int argc, char** argv) {
         tv.data = t1;
         kk.onMessage(tv);
         CHECK(rec.n == beforeHidden);  // AA not on screen: iDrive's
+        tv.data = t0;
+        kk.onMessage(tv);
+        // Track rocker 15.02.511: one byte read in 0..3, 0 released, 1 down, 2 up, 3 no information.
+        evo::VmostMsgView sv = tv;
+        sv.fkt = 0x511;
+        uint8_t st[5][1] = {{0}, {1}, {2}, {3}, {4}};
+        for (int v = 0; v < 5; ++v) {
+            sv.data = st[v];
+            CHECK(evo::decodeSearchSwitch(sv) == (v < 4 ? v : -1));
+        }
+        sv.data = st[2];
+        sv.op = 0x1;
+        CHECK(evo::decodeSearchSwitch(sv) == -1);
+        sv.op = 0xC;
+        sv.inst = 0x0C;
+        CHECK(evo::decodeSearchSwitch(sv) == -1);
+        sv.inst = 0x02;
+        sv.fkt = 0x512;
+        CHECK(evo::decodeSearchSwitch(sv) == -1);
+        sv.fkt = 0x511;
+        sv.len = 0;
+        CHECK(evo::decodeSearchSwitch(sv) == -1);
+        sv.len = 1;
+        CHECK(evo::decodeSearchSwitch(sv) == 2 && evo::decodeTelephoneButton(sv) == -1);
+        // Through EvoKnob, Android Auto hidden: with no track keys (the box unticked) the rocker stays with iDrive.
+        const int beforeRocker = rec.n;
+        sv.data = st[2];
+        kk.onMessage(sv);
+        sv.data = st[0];
+        kk.onMessage(sv);
+        CHECK(rec.n == beforeRocker);
+        // With them, while the car does not play the phone's music (Bluetooth, the route given back or lost): nothing.
+        kk.setTrackKeys(&musicPlays, nullptr);
+        g_musicPlays = false;
+        sv.data = st[2];
+        kk.onMessage(sv);
+        sv.data = st[0];
+        kk.onMessage(sv);
+        CHECK(rec.n == beforeRocker);
+        // While it plays: up, then released, is the next track; down the previous one; each a press and a release.
+        g_musicPlays = true;
+        sv.data = st[2];
+        kk.onMessage(sv);
+        CHECK(rec.n == beforeRocker);  // nothing at the push: iDrive skips at the release
+        sv.data = st[0];
+        kk.onMessage(sv);
+        CHECK(rec.n == beforeRocker + 2 && rec.e[beforeRocker].keycode == aa::AAK_MEDIA_NEXT &&
+              rec.e[beforeRocker].down == 1 && rec.e[beforeRocker + 1].keycode == aa::AAK_MEDIA_NEXT &&
+              rec.e[beforeRocker + 1].down == 0);
+        sv.data = st[1];
+        kk.onMessage(sv);
+        sv.data = st[0];
+        kk.onMessage(sv);
+        CHECK(rec.n == beforeRocker + 4 && rec.e[beforeRocker + 2].keycode == aa::AAK_MEDIA_PREVIOUS);
+        kk.setTrackKeys(nullptr, nullptr);
+    }
+    // The track rocker as iDrive's skip service reads it: the key at the release, the way it was pushed; nothing after
+    // a long push (iDrive seeks), after "no information", for a repeated status, or for the first status (a read).
+    {
+        evo::TrackRocker r;
+        CHECK(r.status(0, 50) == 0);  // the read at the start: released
+        CHECK(r.status(2, 100) == 0 && r.status(0, 300) == aa::AAK_MEDIA_NEXT);
+        CHECK(r.status(1, 1000) == 0 && r.status(0, 1999) == aa::AAK_MEDIA_PREVIOUS);
+        CHECK(r.status(2, 5000) == 0 && r.status(0, 5000 + evo::TrackRocker::kLongPressMs) == 0);  // held: no skip
+        CHECK(r.status(1, 7000) == 0 && r.status(2, 7100) == 0 && r.status(0, 7200) == aa::AAK_MEDIA_NEXT);
+        CHECK(r.status(2, 8000) == 0 && r.status(3, 8050) == 0 && r.status(0, 8100) == 0);     // no information
+        CHECK(r.status(2, 10000) == 0 && r.status(2, 10900) == 0 && r.status(0, 11000) == 0);  // a repeat: still held
+        CHECK(r.status(0, 11100) == 0 && r.status(-1, 11200) == 0);
+        CHECK(r.status(2, 0xFFFFFF00u) == 0 && r.status(0, 0x10) == aa::AAK_MEDIA_NEXT);  // the clock wraps
+        puts("PASS track rocker: next or previous at the release, nothing held 1 s, after no information or a repeat");
     }
     // Volume level, AudioMaster 20.00.C08 Status [PosX, PosY, value, min, max], and the Get that opens the filter.
     {

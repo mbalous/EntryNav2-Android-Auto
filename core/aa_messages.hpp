@@ -34,11 +34,16 @@ Message pingResponse(const Message& request);
 // The head unit's own ping, carrying its clock; the phone answers with a ping response.
 Message pingRequest(uint64_t timestampUs);
 Message audioFocusResponse(uint32_t state);
-Message navigationFocusResponse();
+// The car takes the sound back by itself (another source chosen in iDrive): LOSS, unsolicited.
+Message audioFocusLoss();
+// The navigation focus, as the answer to the phone's request or unrequested: the same message, the focus alone.
+// PROJECTED for the phone's guidance, NATIVE while the car's own navigation guides.
+Message navigationFocus(bool projected);
 Message byeByeResponse();
 
 // Audio, video and microphone channels.
-Message setupResponse();
+Message setupResponse();  // the window of every stream, kMaxUnacked
+Message setupResponse(uint32_t maxUnacked);
 Message videoFocusIndication(bool projected, bool unrequested);
 Message mediaAck(uint32_t session);
 Message micOpenResponse();

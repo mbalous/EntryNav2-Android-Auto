@@ -195,7 +195,8 @@ it on one car ([#137](https://github.com/Jiraiya43/EntryNav2-Android-Auto/issues
 <summary><b>Where does the sound go?</b></summary>
 
 Through the car's Bluetooth audio, like any paired phone: pick the phone's Bluetooth source in iDrive if it does not
-come by itself. Sound over Wi-Fi is not done yet ([roadmap](ROADMAP.md)).
+come by itself. An experimental box of the menu, off by default and not yet tried in a car, has the car play it over
+Wi-Fi instead, as CarPlay's ([maintenance](docs/MAINTENANCE.md#android-auto-sound-experimental)).
 
 </details>
 
@@ -263,6 +264,10 @@ bash toolchain/tc.sh make -j4 all hmiapp test-arm-all   # ARM programs, linked a
 python3 -I tests/run_qemu.py                            # ARM tests under QEMU with the car's libraries
 make verify_binary verify_wireless                      # record the programs that passed
 ```
+
+For an unsigned archive installed by SSH only, `make package-local` builds and verifies the ARM binaries, then
+packages them. Build the Docker image first and install `qemu-arm`, `readelf` and Python `pyelftools` on the host.
+`ARM_JOBS` sets the number of build jobs (default: four).
 
 For release signing and publishing, see [CONTRIBUTING.md](CONTRIBUTING.md#releasing-a-version).
 

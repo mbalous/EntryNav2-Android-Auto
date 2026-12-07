@@ -37,7 +37,7 @@ the one in its archive (in 0.10.0, the supervisor is called `evo-trial`, not `aa
 From the PC, in the archive's folder:
 
 ```sh
-scp entrynav2-android-auto-0.13.0-rc.19-armhf.tar root@169.254.1.0:/tmp/
+scp entrynav2-android-auto-0.13.0-rc.23-armhf.tar root@169.254.1.0:/tmp/
 ssh root@169.254.1.0
 ```
 
@@ -49,7 +49,7 @@ flash memory yet.
 Nothing is changed during this step.
 
 ```sh
-V=0.13.0-rc.19
+V=0.13.0-rc.23
 cd /tmp && rm -rf entrynav2-android-auto-$V && tar -xf entrynav2-android-auto-$V-armhf.tar && cd entrynav2-android-auto-$V
 md5sum -c MD5SUMS
 head -n 1 /etc/version
@@ -107,13 +107,14 @@ cd / && md5sum -c /tmp/entrynav2-android-auto-$V/MD5SUMS
 - If `mount -o remount,ro /` fails, the restart that follows puts the system back to read-only.
 
 Optional, the car told to the phone: the model and year it shows, and the fuel. Without this file, it shows the series
-coded in the car (for instance "G20" or "F56", "iDrive" if the coding does not say), 2019 and petrol: the head unit
-does not know the model's name. The brand, BMW or MINI, comes from iDrive's coding and is not set here. The driver's
-side, for which Android Auto lays out its screen, also comes from the car's coding (see below to force it).
+coded in the car (for instance "G20" or "F56", "iDrive" if the coding does not say), 2019 and the fuel of the car's
+engine type (petrol, diesel or electric; petrol if the car says none): the head unit does not know the model's name.
+The brand, BMW or MINI, comes from iDrive's coding and is not set here. The driver's side, for which Android Auto lays
+out its screen, also comes from the car's coding (see below to force it).
 
 Replace `MODELE` and `ANNEE` with the car's model and year (for instance `320d` and `2020`, or `Cooper S` and `2019`);
 24 characters at most for the model: unaccented letters, digits, spaces, `-`, `.` and `_`. Replace `CARBURANT` with
-`petrol` or `diesel`; any other value keeps petrol.
+`petrol` or `diesel`, which win over the car's engine type; any other value leaves the car's.
 
 ```sh
 mkdir -p /var/local/data/AA && printf 'model=MODELE\nyear=ANNEE\nfuel=CARBURANT\n' > /var/local/data/AA/vehicle
@@ -141,6 +142,11 @@ French).
 If the position moves by itself in Android Auto while the car is stopped, tick *Use the phone's GPS*: the phone then
 keeps its own GPS instead of the car's. It is also the right choice for a car without BMW's factory navigation, which may
 have no GPS antenna.
+
+The *Android Auto sound (experimental)* box, off by default, has the car play the phone's music and guidance itself, as
+it plays CarPlay's, instead of over Bluetooth. The sound then travels uncompressed over the same Wi-Fi as the picture
+(about 1.5 Mbit/s): leave it unticked if the wireless picture already lags. It has not been tried in a car yet: see
+[maintenance](MAINTENANCE.md#android-auto-sound-experimental) before ticking it.
 
 ## Updating
 

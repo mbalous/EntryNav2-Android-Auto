@@ -12,6 +12,64 @@ QEMU with the car's libraries).
 
 ## [Unreleased]
 
+## [0.13.0-rc.23] - 2026-12-07 · PC
+
+Release candidate: what BMW's CarPlay reads from the car, now for Android Auto too. The car's wheel speed
+goes with its position and holds it still at a standstill, the fuel comes from the car's engine type, the
+logs say whether the car has factory navigation, and one guidance at a time with the BMW navigation. An
+experimental microphone processed by the car for the Assistant, off by default. Installs from a USB stick
+since 0.13.0-rc.10. Tested on PC and under QEMU.
+
+### Added
+
+- The car's own speed goes with its position, as BMW's CarPlay gives it to the iPhone: the wheel speed, read on the car's network (MOST block `0x05`, function `0x621`, read only), is the speed sent with the car's GPS fix, and while it says 0 the position stays where the car stopped, without a heading, so that a receiver drifting at a standstill no longer moves the car on the phone ([#265](https://github.com/Jiraiya43/EntryNav2-Android-Auto/issues/265)). A speed older than a second, or none, changes nothing. What is read and the lines to check are in [maintenance](docs/MAINTENANCE.md#the-cars-speed-engine-type-and-navigation-coding). Tested on PC only.
+- Without a `fuel=` line in the `vehicle` file, the fuel told to the phone is the car's own: its engine type, read as BMW's CarPlay reads it (block `0x05`, function `0x701`), as petrol, diesel or electric; petrol when the car says none. Tested on PC only.
+- The service log (`[GPS] car GNSS source` line) and the compatibility check (`@info|navigation|`, once the app has run) say whether the car has BMW factory navigation, read in its coding as BMW's CarPlay reads it. Without it, the car may have no GPS antenna: if the position drifts, tick *Use the phone's GPS*. Tested on PC only.
+- One guidance at a time, as iDrive keeps it with CarPlay: while the BMW navigation guides, the phone is told the car's navigation holds the navigation focus, and iDrive's map key (MAP, or NAV on an F-style controller) opens the BMW map instead of Android Auto's navigation; once the BMW guidance ends, the phone's next request gets the focus back. Without a BMW guidance nothing changes. Tested on PC only: what Google Maps or Waze then does is to be seen in a car ([maintenance](docs/MAINTENANCE.md#one-guidance-at-a-time)).
+- Assistant microphone processed by the car (experimental, off by default, set by hand: no menu box yet): with the `assistant-car-mic` file, each request of the phone's microphone asks the car's `micin` service for its VoIP handsfree scenario (echo cancellation and noise reduction; `F9.09.200`, type 2) and reads its sound on `proxy_voip_in`, the way BMW's CarPlay gives Siri its microphone; never during a call or with CarPlay's routes in use, the raw `mic1` whenever the car refuses, does not answer, or gives no sound, and the scenario always given back. One `[Mic] request:` line per request says which microphone the phone got and why ([maintenance](docs/MAINTENANCE.md#assistant-microphone-processed-by-the-car-experimental)). Tested on PC only, never tried in a car.
+
+## [0.13.0-rc.22] - 2026-12-07 · PC
+
+Release candidate replacing 0.13.0-rc.21, withdrawn: the experimental *Android Auto sound* box can be
+ticked at last (a press on it did nothing in 0.13.0-rc.20 and rc.21), and with it the steering wheel's
+track buttons change the phone's tracks. Installs from a USB stick since 0.13.0-rc.10. Tested on PC and
+under QEMU; the box and the music through the car were tried in a car with a test build.
+
+### Fixed
+
+- The *Android Auto sound (experimental)* box could not be ticked: a press on it did nothing, as its action had the id of the start row's text in the menu's description, and iDrive kept only the text. It has an id of its own, and a PC test checks that no id of the menu is given twice.
+- *Android Auto sound (experimental)*: the steering wheel's track buttons change tracks again. While the car plays the phone's music, iDrive takes it for CarPlay's and sends the track buttons there, where no phone is. They now go to the phone as next and previous track, the way iDrive does it: when the button is released, and nothing for a press held a second or more (iDrive seeks then; seeking is not done). With Bluetooth audio, iDrive skips as before.
+
+## [0.13.0-rc.21] - 2026-12-07 · PC [YANKED]
+
+Withdrawn the same day: its *Android Auto sound* box could not be ticked. Its changes are in
+0.13.0-rc.22.
+
+Release candidate: the experimental *Android Auto sound* now follows the car's clock, so a slow Wi-Fi link no
+longer cuts the music, and a music route the car drops is asked for again, never over the driver's choice.
+Installs from a USB stick since 0.13.0-rc.10. Tested on PC and under QEMU.
+
+### Added
+
+- For contributors: an ARM SDK of open-source libraries and link-only stubs builds the three programs without a copy of the car's system (#165), and `make package-local` packs them into an unsigned archive for an SSH install (#336). Releases are still built and checked against the car's own libraries.
+
+### Fixed
+
+- *Android Auto sound (experimental)*: the music is acknowledged as the car plays it, not as it arrives, so the phone stays about 400 ms ahead of the car and follows its clock. Wi-Fi round trips up to 300 ms, or a 400 ms stall, no longer cut the music, and a phone whose clock runs fast no longer fills the car's queue until some music is dropped. Music the car cannot play yet is acknowledged after 1 s, so the phone never stops; with *Keep logs*, the `[Session]` line counts it. Prompts are acknowledged as they arrive, as before.
+- *Android Auto sound (experimental)*: when the car drops the music's route with nothing new in its place, the route is asked for again 2 s later, three times per session at most, instead of the music staying silent until the phone reconnects. Never over the driver: any other source picked in iDrive, or the audio knob pressed within the 5 s before, pauses the phone instead, and nothing is connected in its place.
+- Small robustness fixes found by static analysis: the knob's callback, iDrive's usage handle, the plugin's memory at exit (#329).
+
+## [0.13.0-rc.20] - 2026-12-06 · PC
+
+Release candidate: the black screen after the phone came back while reversing is fixed, and an
+experimental *Android Auto sound* box (off by default) plays the phone's sound through the car's
+CarPlay outputs instead of Bluetooth. The project is now in English. Installs from a USB stick since
+0.13.0-rc.10. Tested on PC and under QEMU.
+
+### Added
+
+- Android Auto menu: an *Android Auto sound (experimental)* box, off by default. Ticked, the phone sends its music and guidance prompts over the Android Auto link, and the car plays them the way BMW's CarPlay plays its own: the service asks the car's ConnectionMaster (MOST) for CarPlay's routes, `0x315` for the music and `0x31A` for each prompt, and writes the sound to CarPlay's ALSA outputs. Bluetooth stays the fallback: without Wi-Fi and BMW's CarPlay program, the car's sound library, or a ConnectionMaster that answers with CarPlay's routes free, the session keeps the sound on Bluetooth and one log line says why. The sound never ends a session: a route the car refuses or takes back for another source mutes it and pauses the phone. At the end, the entertainment source the music replaced is connected again, and the table is read to check each route is gone. Calls stay on Bluetooth. The sound travels uncompressed over the same Wi-Fi as the picture (about 1.5 Mbit/s): best left unticked where the wireless picture already lags. What is sent on the car's network is listed in [maintenance](docs/MAINTENANCE.md#android-auto-sound-experimental); with *Keep logs* ticked, the service log follows that exchange step by step (`[CarAudio]` lines). Tested on PC only, never tried in a car.
+
 ### Changed
 
 - The project is now in English: documentation, contribution guide, templates and commit titles. This changelog and the installation guide are the references; [README.fr.md](README.fr.md) and [docs/INSTALLATION.fr.md](docs/INSTALLATION.fr.md) are French translations, and [CHANGELOG.fr.md](CHANGELOG.fr.md) keeps the French changelog up to 0.13.0-rc.19. Pull requests no longer edit the changelog: the maintainer writes the entry.
@@ -20,6 +78,7 @@ QEMU with the car's libraries).
 
 - USB: a temporary error on the first request to the phone no longer gives up immediately; the service retries
   up to three times. Tested on PC.
+- Black screen after the phone came back while reversing: the unit's video decoder, which the reversing camera also uses, may refuse to start while the camera is on. It then gives its stream up (`[Video] stream aborted`), every picture from the phone fails, and Android Auto stayed connected on a black screen until it was stopped and started again (reference G20, 0.13.0-rc.19). Such a decoder now gets nothing more, and once the Android Auto picture is back on screen the session ends, as for a stalled decoder: the phone comes back within seconds to a new decoder. Tested on PC.
 
 ## [0.13.0-rc.19] - 2026-12-06 · PC
 
