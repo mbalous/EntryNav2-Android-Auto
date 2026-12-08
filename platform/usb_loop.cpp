@@ -34,7 +34,8 @@ int watchUsb(const char* sysfs) {
     if (fd < 0) {
         return -1;
     }
-    sockaddr_nl address = {};
+    sockaddr_nl address;
+    memset(&address, 0, sizeof(address));
     address.nl_family = AF_NETLINK;
     address.nl_groups = 1;
     if (bind(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) {

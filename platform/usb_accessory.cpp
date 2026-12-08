@@ -156,7 +156,7 @@ bool readUsbDevice(const char* sysfs, const std::string& port, UsbPhone& out) {
     const std::string device = std::string(sysfs) + "/" + port;
     UsbPhone phone;
     phone.port = port;
-    struct stat before = {}, after = {};
+    struct stat before, after;
     if (!validUsbPort(port) || stat(device.c_str(), &before) != 0 || !readNumber(device + "/busnum", 10, phone.bus) ||
         !readNumber(device + "/devnum", 10, phone.address) || !readNumber(device + "/idVendor", 16, phone.vendor) ||
         !readNumber(device + "/idProduct", 16, phone.product)) {
