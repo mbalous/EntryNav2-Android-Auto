@@ -113,7 +113,7 @@ bool AASession::onControl(uint16_t id, const Message& message) {
         case msg::kDiscoveryRequest:
             if (wired_) {
                 pb::FieldReader reader(bodyOf(message), bodySize(message));
-                pb::Field field = {};
+                pb::Field field;
                 while (reader.next(field)) {
                 }
                 if (reader.malformed()) {
