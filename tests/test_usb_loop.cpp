@@ -352,8 +352,7 @@ void successfulSessionsRenewRecovery() {
     run.waitHanded(6);
     run.host.endSession(Host::End::Idle);
     run.waitTurns(6);
-    CHECK(run.host.handed == 6 && phone.count(&fake::Phone::resets) == 0 &&
-          phone.count(&fake::Phone::started) == 0);
+    CHECK(run.host.handed == 6 && phone.count(&fake::Phone::resets) == 0 && phone.count(&fake::Phone::started) == 0);
 }
 
 void deniedRecoveryStart() {
