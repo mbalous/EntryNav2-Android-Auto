@@ -18,6 +18,7 @@
 #include "car_location.hpp"
 #include "display_plan.hpp"
 #include "keyframe_request.hpp"
+#include "media_metadata.hpp"
 #include "played_acks.hpp"
 #include "sdr_builder.hpp"
 
@@ -36,6 +37,9 @@ using VideoFocusCallback = void (*)(bool, uint32_t, void*);
 using MicRequestCallback = void (*)(bool, void*);
 // Navigation status (channel 10, ids from 0x8000): the message id, then its body.
 using NavStatusCallback = void (*)(uint16_t, const uint8_t*, size_t, void*);
+// The phone's track details (channel 12, 0x8003: title, artist, album; media_metadata.hpp), when they change: never
+// twice the same in a row within a session; each session starts from none.
+using MediaMetadataCallback = void (*)(const MediaMetadata&, void*);
 // A monotonic clock in microseconds, read on the session thread (setClock).
 using MonotonicClock = uint64_t (*)(void*);
 // Sound through Android Auto: what the phone does on one of its audio streams (AudioEvent, aa_protocol.hpp).
@@ -49,6 +53,9 @@ using AudioPathQuery = bool (*)(void*);
 using AudioTakenQuery = bool (*)(uint8_t channel, uint32_t* given, uint32_t* taken, uint32_t* perSecond, void* user);
 // Asked at each service discovery, on the session thread: true and the fuel when the car told which it runs on.
 using CarFuelQuery = bool (*)(FuelType* fuel, void* user);
+// The phone starts guiding while the car's own navigation guides: true when the car stops its guidance for the phone's
+// (asked, not done yet), false when it keeps it. On the session thread; must not block.
+using CarGuidanceStop = bool (*)(void* user);
 
 class AASession {
 public:
@@ -82,6 +89,7 @@ public:
     void setVideoFocusCallback(VideoFocusCallback cb, void* user_data = nullptr);
     void setMicRequestCallback(MicRequestCallback cb, void* user_data = nullptr);
     void setNavStatusCallback(NavStatusCallback cb, void* user_data = nullptr);
+    void setMediaMetadataCallback(MediaMetadataCallback cb, void* user_data = nullptr);
     // For the tests, which move time themselves: a clock in place of CLOCK_MONOTONIC for everything the session times
     // (the phone's silence and our pings, the TLS deadline, keyframe requests, the car location's age, the timestamps
     // it sends). While it waits for the phone, the session then looks at it every lookMs instead of once a second.
@@ -93,9 +101,6 @@ public:
     void setAudioPath(AudioPathQuery query, AudioCallback cb, void* user_data = nullptr,
                       AudioTakenQuery taken = nullptr);
     void setTouchForwarding(bool on) { inbox_.setTouchForwarding(on); }  // on by default; keys go either way
-    // The file holding the car's model, year, side and fuel (SdrIdentity::loadVehicleFile), read at each service
-    // discovery; kept as given, so it must outlive the session. None by default: the default car.
-    void setVehicleFile(const char* path) { vehicleFile_ = path; }
     // The program's version, announced to the phone as the head unit's software version; kept as given. None by
     // default: "0.0.0".
     void setSoftwareVersion(const char* version) { softwareVersion_ = version; }
@@ -103,16 +108,22 @@ public:
     void setDisplay(const DisplayPlan& display) { display_ = display; }
     // The maker announced to the phone, as iDrive is coded ("MINI"); kept by the caller. Null: "BMW".
     void setCarMake(const char* make) { carMake_ = make; }
-    // The driver's side as the car is coded; the vehicle file's "side=" still wins. Left by default.
+    // The driver's side as the car is coded. Left by default.
     void setCodedDriverSide(DriverPosition side) { codedSide_ = side; }
-    // The model as the car is coded (its series, "G20"); kept by the caller. The vehicle file's "model=" still wins.
-    // Null: "iDrive".
+    // The model as the car is coded (its series, "G20"); kept by the caller. Null: "iDrive".
     void setCodedModel(const char* model) { codedModel_ = model; }
-    // The fuel as the car says it; the vehicle file's "fuel=" still wins. Without a query, or when it says nothing:
-    // petrol.
+    // The fuel as the car says it. Without a query, or when it says nothing: petrol.
     void setCarFuel(CarFuelQuery query, void* user_data) {
         carFuel_.fn = query;
         carFuel_.user = user_data;
+    }
+    // One guidance at a time the phone's way, as iDrive stops its own for CarPlay: asked once each time the phone
+    // starts guiding (it asks the navigation focus PROJECTED, or its guidance state turns active) while the car's own
+    // navigation guides. With the car's yes, the phone gets PROJECTED; without a stop, or with its no, NATIVE as before
+    // (postCarGuidance).
+    void setCarGuidanceStop(CarGuidanceStop stop, void* user_data) {
+        carStop_.fn = stop;
+        carStop_.user = user_data;
     }
 
     // Car input for the phone, from any thread: queued, then sent by the session thread.
@@ -128,10 +139,18 @@ public:
     // The car's own navigation guides (true) or not, kept across sessions: one guidance at a time. While it guides,
     // the phone's navigation focus requests are answered NATIVE, and a phone given the focus in this session is told
     // NATIVE once, unrequested; once it stops, the phone's next request is answered PROJECTED again. Never posted:
-    // every request answered PROJECTED.
+    // every request answered PROJECTED. A phone that starts guiding meanwhile may stop it (setCarGuidanceStop).
     void postCarGuidance(bool guiding);
+    // The car's own navigation kept guiding through the stops asked for the phone's (setCarGuidanceStop): as when it
+    // starts guiding, a phone holding the focus is told NATIVE once, unrequested, and its requests get NATIVE until its
+    // guidance ends. Any thread.
+    void postCarKeptGuidance();
     // The car's latest fix (monotonic capture time); an invalid one when the car's feed expired.
     void postCarLocation(const CarLocation& location);
+    // The car's gear, parking brake, outside temperature, odometer and fuel as they are now (core/car_sensors.hpp),
+    // kept across sessions. Each sensor the phone started gets its value on each change, a transient error while the
+    // car gives none. The discovery declares those the car gave a value for since the program started.
+    void postCarReadings(const CarReadings& readings);
     // Car microphone PCM, 16 kHz mono S16LE: sent while the phone keeps the microphone open, dropped otherwise.
     void postMicData(const uint8_t* pcm, size_t len);
     // Sound through Android Auto: the car took the sound back (another source chosen in iDrive), the phone is told it
@@ -178,10 +197,15 @@ private:
     void sendCarInput();
     void sendCarFocus(FocusRequest focus);
     bool sendLocation();
+    bool sendCarSensors();  // what the car's readings owe the sensors the phone started
     bool sendSensorEvent(uint32_t type);
     bool sendVideoFocus(bool projected, bool unrequested);
     bool sendNavigationFocus(bool projected);
-    void onCarGuidance();  // the car's own navigation started or stopped guiding
+    void onCarGuidance();      // the car's own navigation started or stopped guiding
+    void onCarKeptGuidance();  // it kept guiding through the stops asked for the phone's
+    // The phone's guidance starts or ends (its focus requests, its guidance state): true when a start just had the car
+    // stop its own guidance.
+    bool onPhoneGuidance(bool guides);
     void askKeyframe();
 
     // One handler per route (aa_channels.cpp); dispatch() is false when the session must end.
@@ -218,15 +242,16 @@ private:
     Callback<VideoFocusCallback> focus_;
     Callback<MicRequestCallback> microphone_;
     Callback<NavStatusCallback> navigation_;
+    Callback<MediaMetadataCallback> metadataCb_;
     Callback<MonotonicClock> clock_;
     int lookMs_;  // the longest wait on the phone's socket before the clock is read again
     Callback<AudioCallback> audio_;
-    const char* vehicleFile_;
     const char* softwareVersion_;
     const char* carMake_;
     DriverPosition codedSide_;
     const char* codedModel_;
     Callback<CarFuelQuery> carFuel_;
+    Callback<CarGuidanceStop> carStop_;
     AudioPathQuery audioPath_;
     AudioTakenQuery audioTaken_;
     DisplayPlan display_;
@@ -246,6 +271,8 @@ private:
     bool projected_;    // the last video focus sent was FOCUSED
     // The last navigation focus told to the phone in this session (focus::kNavigation*), 0 before any.
     uint32_t navigationFocus_;
+    bool phoneGuides_;  // the phone's guidance, as its navigation focus requests and guidance state say
+    bool carYields_;    // the car stops its own guidance for this guidance of the phone's: the phone keeps PROJECTED
     KeyframeRequest keyframe_;
     PlayedAcks playedAcks_;        // the music's messages not acked yet (sound through Android Auto)
     unsigned unreadableInARow_;    // encrypted frames that did not decrypt since the last one that did
@@ -259,6 +286,8 @@ private:
     unsigned keysLogged_, movesLogged_, navigationLogged_, pings_;
     unsigned pingsAsked_, pingAnswers_;  // our own pings, and the phone's answers to them
     uint32_t playbackState_;
+    MediaMetadata metadata_;               // the last track details handed to the callback, this session
+    bool metadataRead_, metadataRefused_;  // each logged once a session, without their text
     // Messages other than pings that came in clear after TLS (notePlain), and the first kinds of them (channel << 16
     // | id), each logged once.
     static const unsigned kPlainKindsLogged = 16;

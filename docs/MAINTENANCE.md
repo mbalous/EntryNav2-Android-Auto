@@ -29,16 +29,12 @@ The service reads no setting from its environment: its values are fixed, in the 
 
 | File | Effect |
 |---|---|
-| `vehicle` | The car announced to the phone, one line per setting: `model=…`, `year=…`, `side=left` or `side=right` (driver's side: Android Auto lays out its screen for that side), `fuel=petrol` or `fuel=diesel`. Without this file or without a line: the series coded in the car ("G20", "F56"; "iDrive" if the coding does not say), 2019, the fuel of the car's engine type (petrol, diesel or electric, [below](#the-cars-speed-engine-type-and-navigation-coding); petrol if the car says none), and the side coded in the car (left-hand drive if it is unreadable); a `side=` or `fuel=` line wins over the car. The brand (BMW or MINI) comes from iDrive's coding |
 | `usb` | Present: Android Auto over a USB cable instead of wireless (the menu's *USB cable instead of wireless* box). Empty, or the name of the only socket to watch: see [USB](USB.md) |
 | `autostart` | Present: Android Auto starts with iDrive (the menu's *Start automatically* box) |
-| `entry-direct` | Present: iDrive's *Android Auto* row opens Android Auto directly, instead of its menu |
 | `kombi-off` | Present: nothing is sent to the cluster or the head-up display (Ethernet on the G series or MOST on the F series) |
 | `kombi-most-layout` | Written by the service on an F series with a MOST cluster: the cluster's address and the fields the BMW navigation uses on it, learned during guidance ([compatibility](COMPATIBILITY.md#arrows-on-the-f-series-cluster)). Deleted, it is learned again at the next BMW guidance; damaged, it is ignored then written again |
-| `kombi-single-maneuver` | Present at start: graph limited to the next maneuver, for a cluster that refuses the full route (see below). Without this file: historical graph |
 | `gps-telephone` | Present: the phone keeps its own GPS, the car's is not passed on (the menu's *Use the phone's GPS* box). Worth trying on a car without BMW factory navigation whose position drifts: such a car may have no GPS antenna (the service log says which, [below](#the-cars-speed-engine-type-and-navigation-coding)). Never ticked by the service itself |
 | `android-auto-sound` | Present: experimental, the car plays the phone's music and guidance itself, as it plays CarPlay's, instead of over Bluetooth; uncompressed over the same Wi-Fi as the picture (the menu's *Android Auto sound (experimental)* box, see [below](#android-auto-sound-experimental)). Absent: over the car's Bluetooth, as always |
-| `assistant-car-mic` | Present: experimental, set by hand (no menu box yet), the Assistant hears the car's processed microphone (its echo cancellation and noise reduction, as Siri on CarPlay) instead of the raw one, see [below](#assistant-microphone-processed-by-the-car-experimental). Absent: the raw microphone `mic1`, as always |
 | `maintenance` | Present: the app and the service keep their logs (the menu's *Keep logs* box, see [Logs](#logs)) |
 | `update-report.txt` | Written by the update from a USB stick ([installation](INSTALLATION.md#from-a-usb-stick-without-a-pc)): what its last check or installation found and did. Copied with the logs |
 | `update-pending` | Present during the few seconds when an update from a USB stick puts its files in place, or after a power cut at that moment: the next update reads it to finish. Do not touch it, except after a reinstallation over SSH, which makes it useless |
@@ -49,25 +45,6 @@ Example, turn the guidance on the cluster off, then back on:
 touch /var/local/data/AA/kombi-off
 rm /var/local/data/AA/kombi-off
 ```
-
-### Graph limited to the next maneuver
-
-If the cluster refuses the graph with several routes with `0x26`, stop Android Auto in its menu,
-then select the graph limited to the next maneuver:
-
-```sh
-mkdir -p /var/local/data/AA && touch /var/local/data/AA/kombi-single-maneuver
-```
-
-Start Android Auto again from its menu to apply this choice. To go back to the historical graph,
-stop Android Auto, remove the file, then start Android Auto again:
-
-```sh
-rm -f /var/local/data/AA/kombi-single-maneuver
-```
-
-No restart of iDrive and no coding change is needed. Result and limits:
-[compatibility](COMPATIBILITY.md#arrows-on-the-g01-cluster--software-146).
 
 ## Back to Android Auto with MEDIA
 
@@ -88,56 +65,112 @@ the reference G20, an X3 G01, an F20 with the older controller and an F22. NAV a
 
 **Tested on PC only.** iDrive lets CarPlay and the BMW navigation guide one at a time: it tells the iPhone when a BMW
 guidance starts or ends, its map key does not open the iPhone's maps during a BMW guidance, and it stops the BMW
-guidance when the iPhone's starts. The service does the first two the Android Auto way, from the read-only question the
-cluster arrows already ask the BMW navigation every 2 s (D-Bus `getGuidanceActiveAttribute`). While the BMW
-navigation guides:
+guidance when the iPhone's starts. The service does all three the Android Auto way, from the question the cluster
+arrows already ask the BMW navigation every 2 s (D-Bus `getGuidanceActiveAttribute`).
 
-- The phone's navigation focus requests (Google Maps and Waze ask when their guidance starts and ends) are answered
-  *native*: the car's navigation guides. A phone given the focus during this session is told so once, unrequested,
-  when the BMW guidance starts. Whether it then ends its own guidance, or carries on, is not known yet.
+When the phone starts guiding while the BMW navigation guides (Google Maps or Waze asks the navigation focus, or its
+guidance state turns active), the service stops the BMW guidance and the phone keeps the focus (*projected*):
+
+- The stop is the one iDrive's own request becomes inside the navigation. For the iPhone, iDrive sends `StopGuidance`
+  to the navigation over MOST (function `0x275`, *StartResultAck*, its sender handle as the only parameter), and only
+  while the navigation says it guides; the navigation's vMOST adapter turns it into the D-Bus call `stopGuiding` on
+  the object the cluster arrows already read, and answers iDrive once that call is answered. The service makes that
+  D-Bus call itself: nothing is sent on the car's MOST network, and iDrive learns that the guidance ended as for any
+  other end (the navigation's adapter reports the change).
+- Once per start of the phone's guidance (a rerouting is no start), on a reading of the BMW navigation just before,
+  and only if it guides: never without a BMW guidance. iDrive does not look at a route calculation in progress for
+  CarPlay's stop either: a destination only being calculated is no guidance, nothing is stopped.
+- If it still guides 5 s later, one more stop; if it still guides 5 s after that, it is left guiding, the phone is
+  told *native* once, unrequested, and nothing more is stopped until that BMW guidance ends.
+- iDrive's map key follows the BMW guidance, as iDrive's own rule for CarPlay does: with iDrive while it guides, back
+  to Android Auto's navigation once it is stopped.
+- A BMW route started while the phone guides is the user's: it wins as before (the phone is told *native*), until the
+  phone's next start of guidance.
+
+While the BMW navigation guides and is not stopped (a guidance kept through the stops):
+
+- The phone's navigation focus requests are answered *native*: the car's navigation guides. A phone given the focus
+  during this session is told so once, unrequested, when the BMW guidance starts.
 - iDrive's map key stays with iDrive, which opens the BMW map; Android Auto steps aside as for MENU, and its row in
   iDrive's menu brings it back. That key is MAP on a G-style controller and NAV on an F-style one, as iDrive decides
   for CarPlay; a G-style NAV still opens Android Auto's navigation.
 - The cluster arrows give way, as before.
 
 When the BMW guidance ends, nothing is sent: the phone's next request gets the focus back, and the map key opens
-Android Auto's navigation again. The service never stops a BMW guidance (iDrive does it with a MOST request to the
-navigation, not imitated). An unknown state (the navigation does not answer) counts as no guidance: everything is as
-before. Nothing new is sent on the car's network; only the phone gets the navigation focus message.
+Android Auto's navigation again. An unknown state (the navigation does not answer) counts as no guidance: nothing is
+stopped, everything is as before. On the car's buses, the stop is the only new message: one D-Bus call, at most two per
+start of the phone's guidance.
 
 | Line | When |
 |---|---|
-| `[KombiNav] BMW navigation: guiding, Android Auto arrows paused`, `[KombiNav] BMW navigation: not guiding` | The BMW guidance starts or ends (read every 2 s) |
-| `[AASession] the car's navigation guides: navigation focus NATIVE, told to the phone unrequested` | It starts while the phone holds the focus |
-| `[AASession] >>> NavigationFocusRequest (type=2) -> NavigationFocusResponse(NATIVE, the car's navigation guides) sent` | A request of the phone during the BMW guidance (`PROJECTED` otherwise, as before) |
+| `[KombiNav] BMW navigation: guiding, Android Auto arrows paused`, `[KombiNav] BMW navigation: not guiding` | The BMW guidance starts or ends (read every 2 s; after a stop, the end shows here) |
+| `[AASession] >>> NavigationFocusRequest (type=2) -> NavigationFocusResponse(PROJECTED, the car's navigation stops guiding for the phone's) sent` | The phone starts guiding during a BMW guidance: its stop is asked |
+| `[AASession] the phone guides, the car's navigation stops guiding for it: navigation focus PROJECTED, told to the phone unrequested` | The same, started by the phone's guidance state, for a phone told `NATIVE` before |
+| `[KombiNav] BMW guidance stop 1 of 2 for the phone's guidance: the navigation answered` | The stop sent and answered; `no answer from the navigation, ` and the D-Bus error otherwise |
+| `[KombiNav] BMW guidance stop 2 of 2 for the phone's guidance: …` | Still guiding 5 s after the first |
+| `[KombiNav] BMW navigation still guides 5 s after stop 2 of 2: left guiding, the phone told so`, then `[AASession] the car's navigation kept guiding: navigation focus NATIVE, told to the phone unrequested` | Still guiding 5 s after the second: left guiding |
+| `[AASession] the car's navigation guides: navigation focus NATIVE, told to the phone unrequested` | A BMW guidance starts while the phone holds the focus |
+| `[AASession] >>> NavigationFocusRequest (type=2) -> NavigationFocusResponse(NATIVE, the car's navigation guides) sent` | A request of the phone during a BMW guidance not stopped (`PROJECTED` without a BMW guidance, as before) |
 | `[AASession] the car's navigation stopped guiding: navigation focus PROJECTED again at the phone's next request` | It ends after the phone was told `NATIVE` |
-| `[Knob] key MAP left to iDrive (not sent to AA)`, then `[ServiceApp] key MAP: AA picture aside, iDrive takes the screen back (the Android Auto row brings it back)` | The map key pressed during the BMW guidance (`NAV` on an F-style controller) |
+| `[Knob] key MAP left to iDrive (not sent to AA)`, then `[ServiceApp] key MAP: AA picture aside, iDrive takes the screen back (the Android Auto row brings it back)` | The map key pressed during a BMW guidance (`NAV` on an F-style controller) |
 
 To be checked in a car, with *Keep logs* ticked:
 
-1. A Google Maps guidance, then a BMW route started in iDrive: the `told to the phone unrequested` line within a few
-   seconds. Does Maps end its guidance and its voice prompts, or carry on?
-2. The same with Waze.
-3. A BMW route, then a guidance started in Maps, then in Waze: the `NATIVE, the car's navigation guides` lines. Does
-   the phone refuse to guide, or guide anyway (two voices)?
-4. The map key during a BMW guidance: the BMW map, Android Auto aside; Android Auto's row brings it back. A G-style NAV
-   still opens Android Auto's navigation.
-5. The BMW route ended or cancelled: a guidance started in Maps gets `NavigationFocusResponse(PROJECTED)`, and the map
-   key opens Android Auto's navigation again.
-6. No BMW route during the whole drive: only `PROJECTED` answers, the map key as before.
+1. A BMW route guiding, then a guidance started in Google Maps: the `PROJECTED, the car's navigation stops guiding`
+   line, then `BMW guidance stop 1 of 2 for the phone's guidance: the navigation answered` and, within 2 s,
+   `BMW navigation: not guiding`. Does iDrive's map drop its route and the BMW voice stop? Does Maps guide, with its
+   voice prompts, and do the cluster arrows come back?
+2. The same with Waze (its `nav status ch10: msg 0x8003 (… bytes) guidance ACTIVE` line may come first).
+3. Then the map key: Android Auto's navigation. Then a BMW route started again in iDrive while Maps guides: the
+   `navigation focus NATIVE, told to the phone unrequested` line, no stop; the map key stays with iDrive.
+4. Any `stop 2 of 2` or `still guides` line: please send the logs (and what iDrive showed).
+5. A Google Maps guidance, then a BMW route started in iDrive: the `told to the phone unrequested` line within a few
+   seconds; nothing stopped. Does Maps end its guidance and its voice prompts, or carry on?
+6. No BMW route during the whole drive: only `PROJECTED` answers, no stop line, the map key as before.
 
 ## Android Auto sound (experimental)
 
 Off by default, **tested on PC only**: never tried in a car yet. Ticked, the phone sends its music and its guidance
 prompts over the Android Auto link instead of Bluetooth audio, and the service plays them through the car the way BMW's
 CarPlay plays its own: it asks the car's ConnectionMaster (MOST block `0x03`) for CarPlay's routes, `0x315` for the
-music and `0x31A` for each prompt, then writes the sound to the ALSA outputs CarPlay writes to (`entertainment` and
-`carplay_alt`, `/etc/asound.conf`). Calls stay on Bluetooth. The service reads the box when it starts: changed while
-Android Auto runs, it stops Android Auto and starts it again.
+music, `0x31A` for each prompt and `0x319` for the Assistant's voice, then writes the sound to the ALSA outputs CarPlay
+writes to (`entertainment`, `carplay_alt` and `tts`, `/etc/asound.conf`). Calls stay on Bluetooth. The service reads
+the box when it starts: changed while Android Auto runs, it stops Android Auto and starts it again.
 
 The sound travels over the same 2.4 GHz Wi-Fi link as the picture, uncompressed: about 1.5 Mbit/s for the music
-(48 kHz stereo) and up to 0.8 Mbit/s more during a prompt. That is little for a good link, but it may make a link that
-already lags (see [Wi-Fi quality](#wi-fi-quality)) lag more: with a slow wireless picture, leave the box unticked.
+(48 kHz stereo) and up to 0.8 Mbit/s more during a prompt. That is little for a good link, but
+it may make a link that already lags (see [Wi-Fi quality](#wi-fi-quality)) lag more: with a slow wireless picture,
+leave the box unticked.
+
+The music's rate. The car's DSP runs at 44.1 kHz (`pcm_slave.dirana_slave` in `/etc/asound.conf`: 8 channels, S32), and
+`entertainment` is a `plug` on its channels 0 and 1: written at 44.1 kHz it only converts the sample format, at any
+other rate it resamples with ALSA's linear converter (the car has no other). CarPlay asks for 44.1 kHz (`CARPLAY`'s
+table of streams, `?samplerate=44100&channels=2`). The phone, though, sends its music at 48 kHz only: offered 44.1 kHz
+first, then 48 kHz, an Android phone closed every session before setting its sound up, with an error on its screen (a
+G20, December 2026). So the box's description offers the music the template's one configuration, 48 kHz stereo, byte
+for byte, and a start that names another configuration is not played. Without the box, the description is the one of
+before, byte for byte.
+
+The service then converts the music to 44.1 kHz itself and opens the output at 44.1 kHz, as BMW's CarPlay writes its
+own, so that the `plug` converts nothing. ALSA's linear interpolation, which the `plug` would use on 48 kHz, dulls the
+high notes and folds what lies above them back into the music: a 10 kHz tone comes out with a 6.1 kHz one only 22 dB
+below it. The service's converter (`core/rate_converter.hpp`) is a polyphase filter of 64 input frames per output
+frame: flat to 20 kHz within 0.05 dB, and what would fold below 20 kHz at least 85 dB down (measured on the PC by
+`tests/test_rate_converter.cpp`: 90 dB clean at 10 kHz, 92 dB at 15 kHz). The music is half a millisecond later, for
+about 5.6 million multiply-adds a second. With *Keep logs*, the `music output entertainment opened (44100 Hz, 2 ch, the
+phone's 48000 Hz converted)` line, and at the output's closing how many samples the conversion clipped so far, if any
+(a loud recording's peaks between its samples, beyond 16 bits). The music's acks count in bytes of 44.1 kHz.
+
+The Assistant's voice. The phone sends it on the same channel as the navigation prompts (channel 8: the description
+has no other sink for speech). A prompt that starts while the phone's microphone is open (the Assistant listens), or
+within 5 s after it closed (its answer), is taken for the Assistant's voice: it asks `0x319`, CarPlay's route for Siri
+(source `0x86`, speech class in iDrive's table of sources), and plays on `tts` (the DSP's channel 5, mono), as Siri
+does; every other prompt asks `0x31A` and plays on `carplay_alt` as before. `0x319` is given back 1.5 s after the
+voice, as a prompt's route. A route already held keeps the prompt that starts within its 1.5 s, whichever it is. During
+a call (iDrive's call status), or when someone else holds `0x319` (an iPhone's Siri), the voice takes `0x31A`, as
+before. If the car refuses `0x319`, does not answer for it, or `tts` does not open within 10 s (another player holding
+it), the voice of the moment goes on with `0x31A` and `0x319` is not asked again until Android Auto restarts; sound
+through Android Auto itself is not refused for that.
 
 Bluetooth stays the fallback. The phone is offered its sound over Android Auto only when the car has Wi-Fi (BMW's
 CarPlay runs only there), the car's sound library loads, the controller reader runs, the ConnectionMaster has given its
@@ -156,7 +189,7 @@ With *Keep logs* ticked as well (the `maintenance` file), the service log follow
 |---|---|
 | `table at start: 001 058`, `table at session start: 001 058` | The ConnectionMaster's table, at the service's start and at each session |
 | `table changed: 315 058` | While a route is held, when the table read every 3 s has changed (not every 3 s) |
-| `asks 0x315 (handle 0xea00)` | A route asked: `0x315` music, `0x31a` prompt |
+| `asks 0x315 (handle 0xea00)` | A route asked: `0x315` music, `0x31a` prompt, `0x319` the Assistant's voice |
 | `build of 0x315 granted after 5230 ms, 3 ProcessingAck`, `build of 0x315 refused after 40 ms: ErrorAck 41` | The car's answer, its delay, its `ProcessingAck`s or the bytes of its error |
 | `0x315: no answer 15000 ms after the request, 2 ProcessingAck`, `0x315: vmostd never took the request` | No answer in time |
 | `0x315 took the place of 0x001`, `0x315: what it took the place of is not known (2 entertainment sources left)` | The source the music replaced |
@@ -168,7 +201,9 @@ With *Keep logs* ticked as well (the `maintenance` file), the service log follow
 | `build of 0x315 given up (handle 0xea00): granted all the same, removed again` | A build answered after it was given up |
 | `vmostd did not take the request (build): again in 500 ms` | A request `vmostd` refused to send |
 | `vMOST link lost: nothing more can be asked` | The link gone |
-| `music output entertainment opened (48000 Hz, 2 ch)`, `music output entertainment closed`, `prompt output carplay_alt opened (16000 Hz, 1 ch)`, `prompt output carplay_alt closed` | An output opened or closed |
+| `music output entertainment opened (44100 Hz, 2 ch, the phone's 48000 Hz converted)`, `music output entertainment closed` (or `closed (12 samples clipped by the conversion so far)`), `prompt output carplay_alt opened (16000 Hz, 1 ch)`, `prompt output tts opened (16000 Hz, 1 ch)`, `prompt output tts closed` | An output opened or closed: the music at the car's 44.1 kHz, with the samples a loud recording's peaks took beyond 16 bits if any, a prompt at the phone's rate; `tts` for the Assistant's voice |
+| `0x319 not asked again: the car refused its speech route; the Assistant's voice on 0x31a` (`the car did not answer for its speech route`, `the car's speech output did not open`) | `0x319` given up until Android Auto restarts |
+| `music: the phone named configuration 2, not offered: not played` | The phone's music started at a configuration the description did not offer |
 
 During a session the sound never ends or delays Android Auto:
 
@@ -194,7 +229,8 @@ During a session the sound never ends or delays Android Auto:
   granted, its output closed) is acked a second after it came, so that the phone slows down but never stops; how many,
   with *Keep logs*, ends the `[Session]` line (below). Prompts are acked as they arrive (their route may keep them
   waiting); the picture as before.
-- A route refused or not answered (15 s for the music, 4 s for a prompt; each `ProcessingAck` gives the car that time
+- A route refused or not answered (15 s for the music, 4 s for a prompt or the Assistant's voice, whose `0x319` only
+  falls back to `0x31A` as said above; each `ProcessingAck` gives the car that time
   again, 30 s at most; a request `vmostd` keeps refusing counts from its first try), or an output that does not open
   within 10 s: what was asked is given back and the session goes on. The music stops and the phone is told it lost the
   sound; a prompt refused is not heard, nor are the next prompts of the session (the phone is not told: Android Auto
@@ -207,7 +243,20 @@ During a session the sound never ends or delays Android Auto:
   second or more changes nothing (iDrive seeks then; seeking is not done). Their status is read only with the box
   ticked (one `Get` at the start, which opens `vmostd`'s filter, in the same `[Knob]` line as the phone button's), and
   sent only while the music's route is held: never with Bluetooth audio, where iDrive skips by itself. Each one sent
-  gives a `[Knob] -> AA WHEEL_NEXT code=87` (or `WHEEL_PREVIOUS code=88`) line.
+  gives a `[Knob] -> AA WHEEL_NEXT code=87` (or `WHEEL_PREVIOUS code=88`) line. With the box ticked, the log also
+  says what the wheel sends, a few lines each per start: the buttons' statuses (`[Knob] track rocker: status 2 (up),
+  op 0xc`), an error the car gives to a read (`steering wheel 15.02 function 0x511: error 0x03 from the car`), the
+  wheel's other functions, and why a press was not sent (`track rocker: WHEEL_NEXT not sent, ...`). No status line
+  at all: the car sent nothing on that function. The other inputs iDrive skips with are read once too (one `[Knob]
+  the other skip inputs, read (Get) ...` line), so that a car whose track buttons are not `0x511` shows which they
+  are: the wheel's `0x512` (voice), `0x513`, `0xC30` and `0xC31` (its thumbwheel) among its other functions, and the
+  centre console's skip buttons (`centre console skip buttons 15.0c function 0xc07: status 2 (right), op 0xc`).
+- What `CARPLAY` tells iDrive while the music plays (CarPlay's source `0x24/0x70`), since iDrive sends its own skips
+  there and the service cannot read them (a copy of a block only gives what the block says, never what is asked of
+  it): one `[CarPlay]` line with its device record, which says how iDrive skips (`iAP2PlaybackControl 0xce0`, which
+  `CARPLAY` never answers, with an iPhone met since the car started; `TrackInformation 0x434 increment and decrement`
+  otherwise), then each `TrackInformation 24.70 0x434: status, ...` line with the time since the wheel's last
+  release, 20 lines at most: such a status right after each press shows iDrive's skip reached `CARPLAY`.
 - The vMOST link lost: nothing can be sent to the car any more. The outputs close, the phone is told it lost the sound,
   and the next sessions use Bluetooth; a route the car holds stays built until the driver picks a source in iDrive.
 - A prompt is played at once or not at all: what waited more than 1.5 s for its route (a slow `ProcessingAck`) is
@@ -230,11 +279,16 @@ and no BMW file is changed:
 |---|---|
 | Shadow registration of block `0x03` instance `0` (a copy of its messages) | When the service starts; removed when it stops |
 | `15.02.511` Get (SearchSwitch1, the wheel's track buttons, read only) | When the controller reader starts |
+| `15.02.512`, `15.02.513`, `15.02.C30`, `15.02.C31` and `15.0C.C07` Get (the other skip inputs, read only) | When the controller reader starts |
+| Shadow registration of block `0x24` instance `0x70` (CarPlay's source, a copy of its messages); `24.70.434` Get and `24.70.CC8` Get `[00 00]` (TrackInformation, DeviceInfo2, read only) | When the controller reader starts; the copy removed when it stops |
+| `24.70.C9D` Get (CurrentAudioFileInfo, read only) | With the box ticked: when the controller reader starts; once the music leaves the route, at the end of the session and when Android Auto stops, if ours was shown (`CARPLAY` then gives iDrive its own) |
+| `24.70.C9D` Status to `0xFFFF` `[00 01][01 2A]` then the title, artist and album (`[00]`, UTF-16BE, `[00 00]` each) | With the box ticked, while the phone's music is on the route: each new track, a second apart at most; again after `CARPLAY`'s own |
 | `03.00.C03` Get `[00 00]` (HighSyncConnectionTableExt) | When the service starts, at each session, before asking `0x315`, after a route is granted (again 0.5 s later while it is not listed), every 3 s while a route is held, after each giving back |
 | `03.00.053` StartResultAck `[handle][03 15]` (BuildHighSyncConnection) | The phone's music starts; 2 s after the car dropped it with nothing new in its place (3 times a session at most) |
 | `03.00.053` StartResultAck `[handle][03 1A]` | A prompt starts |
+| `03.00.053` StartResultAck `[handle][03 19]` | The Assistant's voice starts (the microphone open, or its answer within 5 s), not during a call, until the car refuses it once (as `CARPLAY` builds it for Siri) |
 | `03.00.053` StartResultAck `[handle][previous connection]` | End: the entertainment source `0x315` took the place of, connected again |
-| `03.00.054` StartResultAck `[handle][03 15]` or `[handle][03 1A]` (RemoveHighSyncConnection) | End, failure, 1.5 s after a prompt; again (3 requests at most) while the table still lists it; again when a build given up is granted late |
+| `03.00.054` StartResultAck `[handle][03 15]`, `[handle][03 1A]` or `[handle][03 19]` (RemoveHighSyncConnection) | End, failure, 1.5 s after a prompt or the Assistant's voice; again (3 requests at most) while the table still lists it; again when a build given up is granted late |
 
 The handles are `0xEA00` to `0xEAFF` (CarPlay's are `0xC3nn`). A request `vmostd` does not take is sent again 500 ms
 later, while the connection holds. The sound itself goes to the ALSA outputs, and the phone gets an unsolicited audio focus loss over Android Auto
@@ -255,17 +309,129 @@ To be checked in a car first, in this order, car parked:
    when `0x315` is built, Android Auto would step aside as for a hard key: `app.log` names the screen
    (`hmi.graphicalContext`).
 9. The steering wheel's track buttons with the phone's music: next and previous track, once each per press; with the
-   box unticked (Bluetooth audio), as before, one track per press.
+   box unticked (Bluetooth audio), as before, one track per press. If nothing skips: the `[Knob]` lines say what the
+   wheel and the centre console sent, and the `[CarPlay]` lines whether iDrive's skip reached `CARPLAY`.
 10. An iPhone on CarPlay in the same car: CarPlay unchanged.
 11. MEDIA and the cluster while the phone's music plays: iDrive believes CarPlay plays, so MEDIA may open CarPlay's
     empty screen and the cluster may show no source.
+12. The music's rate, with *Keep logs*: `kept channel 9 (media over Android Auto)`, then `music output entertainment
+    opened (44100 Hz, 2 ch, the phone's 48000 Hz converted)`; Android Auto starts as with 0.13.0-rc.23, and the music
+    plays at its right speed and pitch, without crackles or gaps. A phone that names a configuration not offered: `music: the phone named configuration …, not offered: not
+    played`.
+13. The Assistant, radio playing, with *Keep logs*: a question, then its answer heard; the lines `asks 0x319`, `build of
+    0x319 granted after … ms`, `prompt output tts opened (16000 Hz, 1 ch)`, then `gives back 0x319: removes it` and
+    `0x319 gone from the table`. The answer's volume (the knob during the answer) and how the radio is lowered, against
+    a navigation prompt (`asks 0x31a`, `carplay_alt`) and BMW's own voice control. A navigation prompt more than 5 s
+    after the Assistant closed: `asks 0x31a`.
+14. If `build of 0x319 refused` or `0x319 not asked again` shows: the answer still heard (`asks 0x31a`), and the music
+    and the prompts as before; the line's `ErrorAck` bytes tell why.
+15. The Assistant during a call, if the phone allows it: `asks 0x31a` only, no `0x319`, the call unchanged.
 
 To turn it off: untick the box, or `rm /var/local/data/AA/android-auto-sound` then stop and start Android Auto.
+
+### iDrive's own skip decision
+
+**Tried in a G20**, always on with the *Android Auto sound* box ticked. It is for a car where the track buttons skip
+nothing (a rocker that is not `0x511`, statuses that never reach the service). iDrive decides each skip itself,
+whatever the input (the wheel's rocker, the centre console's buttons, the cluster's list), and posts it inside
+`HmiMain3D` as an event (`CHmiSkipEvent`). When iDrive loads it, the app adds a listener of that event the way iDrive's own skip service does (through
+its thread's proc unit, whose two functions are checked in its vtable first; nothing else is touched), reads next or
+previous from it and tells the service (`skip next`, `skip prev` on the control channel). The service sends it to the
+phone on the rocker's terms: input forwarded, the box ticked, the phone's music on the car's route. The rocker and this
+share one gate: the same key from the other one within 700 ms is dropped, and once iDrive's decision has sent a key,
+the rocker sends nothing more until Android Auto stops. A long push (iDrive seeks) is not sent. The listener is taken
+off when iDrive closes the app.
+
+What it logs:
+
+- `app.log`, once per load: `iDrive skip hook: registered, CHmiSkipEvent group 0x…`, or `not registered, …` with why (`getHmiProcUnit not found`, `no proc unit on this thread`, `CHmiSkipEvent's group not
+  found`, `the proc unit's vtable is another layout`). Then one line per skip, 50 at most: `iDrive skip decision: next
+  (reason 1), told to the service` (`previous (reason 2)`; `no service to tell` without Android Auto; `reason 3`, `4`
+  or `5`: a long push or its end, not sent).
+- The service's log: `[Knob] -> AA IDRIVE_NEXT code=87 down=1 delta=0 (iDrive's own skip decision)` (or
+  `IDRIVE_PREVIOUS code=88`) for each one sent, 50 at most; `[Knob] iDrive's skip: IDRIVE_NEXT not sent, …` with why,
+  16 at most (`sound through Android Auto is off`, `the phone's music is not on the car's sound route`, `the track
+  rocker sent it N ms before`); `track rocker: WHEEL_NEXT not sent, iDrive's own skip sent it N ms before`, and once
+  `track rocker: … not sent, nor any rocker key from now on: iDrive's own skip decision reaches the phone (this run)`.
+
+What to check in a car, the box ticked and the phone's music playing: the `registered` line; one track per press of
+the wheel's buttons, of the centre console's and of the cluster's list, each with its `IDRIVE_…` line; with Bluetooth
+audio (the box unticked), iDrive skipping by itself as before; CarPlay with an iPhone unchanged.
+
+### The steering wheel's voice key: the phone's Assistant
+
+**Tried in a G20**, always on. The steering wheel's voice key reaches iDrive as
+`CHmiMFLControllerEvent` key `0x3a`: its press, the same press marked long after 750 ms if still held, then its
+release. iDrive's voice command listens to these events and starts at the release of a short press. It ignores a long
+press on purpose (its code says so): BMW uses that one for the phone's own voice recognition over Bluetooth. BMW's
+CarPlay takes the short press itself, its screen being in front, for Siri.
+
+The app listens to these events the way it listens to iDrive's skip decision, and does what CarPlay does while
+Android Auto is on screen:
+
+- At the key's press, which iDrive's voice command ignores, the app takes that command's listener off iDrive's event
+  dispatcher. The release never reaches it.
+- The release of a short press asks the service for the Assistant: the phone gets its key `SEARCH` (84), which the
+  description already declares, pressed and released. Not while the input is not forwarded to Android Auto, nor during
+  a call (the phone's keys are iDrive's then).
+- The listener is given back at the first press with Android Auto off screen, before the release it acts on: the key
+  starts iDrive's voice command again.
+
+Taking it off and giving it back are iDrive's own calls (`doUnregisterEvent`, `doRegisterEvent`), made from inside the
+app's listener: iDrive's dispatcher holds its lock there, and defers a removal to the end of the event. The app first
+checks that the dispatcher lists that listener, and leaves the key to iDrive when it does not. No iDrive code is changed
+and nothing is sent on the car's network. The long press stays iDrive's.
+
+What it logs:
+
+- `app.log`, once per load: `steering wheel voice key: registered, CHmiMFLControllerEvent group 0x…`, or `not
+  registered` and why. Then `iDrive's voice dialog listener 0x…, its singleton 0x… (for now), …`, or `not
+  found` and why (the key then stays iDrive's).
+- `app.log`, the first 30 events of the voice key: `steering wheel voice key: pressed`, `held`, `released after a long
+  press` or `released`. A press says what became of iDrive's voice command: `Android Auto on screen: iDrive's voice
+  dialog set aside, …`, `Android Auto on screen: a short press asks for the Assistant`, `Android Auto off screen:
+  iDrive's voice dialog given back`, `Android Auto off screen: left to iDrive's voice dialog`, or `… not listed on this
+  proc unit: left to it`. A release that asks ends with `, the Assistant asked of the service`.
+- `service.log`, 30 lines at most: `-> AA VOICE code=84 (the steering wheel's voice key): the Assistant asked`, or
+  `steering wheel voice key: the Assistant not asked, …` and why.
+
+What to check in a car:
+
+- Android Auto on screen, a short press: the Assistant (Gemini) opens on the phone and listens, and iDrive's voice
+  command does not start.
+- Held down: whatever iDrive does with a long press.
+- Back on an iDrive screen, a short press: iDrive's voice command, as before.
+- During a call: nothing for the phone.
+
+### The track's title on the cluster
+
+**Tried in a G20**, always on with the *Android Auto sound* box ticked. While the car plays the phone's music
+(`0x315` held), iDrive believes CarPlay plays, and shows on the cluster's list what `CARPLAY` gives it:
+CurrentAudioFileInfo (`0x24/0x70` function `0xC9D`). The service sends the phone's title, artist and
+album there itself, as `CARPLAY` writes them (a status to `0xFFFF`: position 1, ResultData `2A`, then the three texts
+in UTF-16, 60 characters each at most): at each new track, at most once a second, and again 100 ms after `CARPLAY`'s
+own replaced them (a second after the last at the soonest). Once the music leaves the route, the session ends or
+Android Auto stops, one read (`Get`) of `0xC9D` asks `CARPLAY` for its own again. The texts never go to a log.
+
+What it logs (`[CarPlay]` lines in the service's log):
+
+- At the start: `the track's details on iDrive's CarPlay source: on; read (Get) 0xc9d sent (0), …`.
+- Each track, 50 at most: `track details sent to iDrive as CarPlay's (24.70 0xc9d status, N bytes): title, artist
+  and album of N, N and N characters`.
+- `CARPLAY`'s own, 5 lines at most, by their header only: `its track details (24.70 0xc9d status), N byte(s),
+  position 1, result data …: they replaced ours, sent again` (or `ours kept (the music is not on the route)`, `ours
+  not shown`), or `its track details (24.70 0xc9d): error 0x…`. The result data bytes say which fields `CARPLAY`
+  sends: other bytes than ours (`2a`: title, artist, album) are worth reporting.
+- `CarPlay's own track details asked back (Get 24.70 0xc9d) sent (0): …` with why, 10 at most.
+
+What to check in a car, the phone's music playing through the car: the title on the cluster's list and the head-up
+display, a new title at each track; another source picked in iDrive, then CarPlay with an iPhone: their own titles,
+nothing left of the phone's.
 
 ## The car's speed, engine type and navigation coding
 
 **Tested on PC only**: never tried in a car yet. What BMW's CarPlay reads of the car for the iPhone, read the same way
-for the phone:
+for the phone, and what iDrive reads of it for its own screens, given to the phone's sensors:
 
 - **The wheel speed** (Vehicle block `0x05` instance `0`, function `0x621` CarSpeed2: one 16-bit value in 1/64 km/h,
   `0xFFFF` none), the speed CarPlay sends the iPhone ten times a second with its position. While a value less than a
@@ -276,21 +442,42 @@ for the phone:
   there, the *Use the phone's GPS* box unticked).
 - **The engine type** (same block, function `0x701` VehiclePartType, its fourth byte), told to the phone as its fuel
   the way CarPlay tells the iPhone: `0`, `4`, `5` petrol, `6`, `7` diesel, `8`, `9` electric (no charging connector:
-  the car does not say which); any other value says nothing, and petrol stays. A `fuel=` line in the `vehicle` file
-  wins.
+  the car does not say which); any other value says nothing, and petrol stays.
+- **The gear, the parking brake, the odometer, the outside temperature and the fuel**, each to the phone's sensor of
+  that name (GEAR, PARKING_BRAKE, ODOMETER, ENVIRONMENT, FUEL), read as iDrive reads them:
+  - the gear from `GearBox` (same block, `0x228`: `1` neutral, `2` reverse, `3` park; `4` to `14`, which the car's
+    files do not name, as drive; `0` and `15` say nothing) and `ReverseGear` (`0x22C`, `2` reverse);
+  - the parking brake from `HandBrake` (`0xCB5`: `2` applied, `1` released), and when it says nothing (`0`, `3`) from
+    `StateStandstillFunctions` (`0xD01`, first byte `1` applied), as iDrive's speed lock does;
+  - the odometer from `MileageKM` (`0xCA0`, in km);
+  - the outside temperature from the Climate block (`0x71` instance `0`, function `0x256` TemperatureExterior: value
+    / 2 - 40 degrees Celsius, up to `250`, so -40 to +85);
+  - the fuel from the cluster (KombiInterface block `0xE0` instance `0`, function `0x512` RangeTankStatus): the range in
+    km (`0xFFF` none) and the reserve warning, both only when its reserve byte is `0` (no) or `1` (reserve), as iDrive's
+    on-board computer takes them. The tank's level comes too, but nothing in the car's files gives its unit, and
+    nothing on the unit knows the tank's size: it is logged, not sent (the phone wants a percentage).
+
+  A sensor is declared to the phone only once the car gave a value for it since the service started (a value that
+  comes after a phone connected is declared at its next connection). While a value says nothing, or once the controller
+  reader lost its connection, the phone is told the sensor is unavailable, never left on a stale value. The driving
+  status stays unrestricted (a project choice).
 - **The navigation coding**, read by the iDrive app as CarPlay reads it when it starts (the car's persistence key
   `coding/NAVIGATION`, byte 9, low half): variants `1`, `2`, `4`, `6`, `7` and `9` have BMW factory navigation; on any
   other, CarPlay switches the GPS receiver on itself, and the car may have no GPS antenna. Then, if the position
   drifts, tick *Use the phone's GPS*: the service never ticks it, and never switches the receiver on.
 
-The block is read on the controller reader's vMOST connection: without that reader (`--input off`), nothing of this
-runs. What it sends on the car's network, nothing else, and no BMW file is changed:
+The blocks are read on the controller reader's vMOST connection: without that reader (`--input off`), nothing of
+this runs. What it sends on the car's network, nothing else, and no BMW file is changed:
 
 | Message | When |
 |---|---|
 | Shadow registration of block `0x05` instance `0` (a copy of its messages) | When the controller reader starts; removed when it stops |
 | `05.00.621` Get (CarSpeed2, read only) | Once, when the controller reader starts, if the car's position goes to the phone: it opens `vmostd`'s filter for the speed's messages |
 | `05.00.701` Get (VehiclePartType, read only) | Once, when the controller reader starts |
+| `05.00.228`, `05.00.22C`, `05.00.CB5`, `05.00.D01`, `05.00.CA0` Get (GearBox, ReverseGear, HandBrake, StateStandstillFunctions, MileageKM, read only) | Once each, when the controller reader starts |
+| Shadow registration of block `0x71` instance `0` (Climate) and of block `0xE0` instance `0` (the cluster's KombiInterface) | When the controller reader starts; removed when it stops |
+| `71.00.256` Get (TemperatureExterior, read only) | Once, when the controller reader starts |
+| `E0.00.512` Get, position `0x0000` (RangeTankStatus, read only, the position iDrive's car data asks) | Once, when the controller reader starts |
 
 Service log, always (one line each at most per start, a summary at the end):
 
@@ -298,17 +485,23 @@ Service log, always (one line each at most per start, a summary at the end):
 |---|---|
 | `[GPS] car GNSS source (BMW navigation, CarPlay): present, read only; no BMW factory navigation (coding variant 0): if the position drifts, tick Use the phone's GPS` | The navigation coding the iDrive app read (`BMW factory navigation (coding variant 4)`, or `factory navigation not read` without the app's file) |
 | `[Vehicle] 05.00: shadow OK (0); read (Get) of 0x621 wheel speed sent (0), 0x701 engine type sent (0)` | The copy and the reads at the start |
+| `[Vehicle] car data: 05.00 read (Get) of 0x228 0x22c 0xcb5 0xd01 0xca0 sent (0); 71.00 shadow OK (0), read of 0x256 sent (0); e0.00 shadow OK (0), read of 0x512 sent (0)` | The other reads and copies at the start |
 | `[Vehicle] first wheel speed: 0x0000 = 0.0 km/h, sent with the car's position` | The first speed came: `vmostd` lets the copy through |
-| `[Vehicle] engine type 6: diesel, told to the phone unless the vehicle file says fuel=` | The engine type, and the fuel it gives |
-| `[Vehicle] 05.00 function 0x621 answered an error: …` | The block refused a read |
+| `[Vehicle] engine type 6: diesel, told to the phone` | The engine type, and the fuel it gives |
+| `[Vehicle] first gear: GearBox 3, ReverseGear none = park (101), for the phone's sensor` | The first status of each kind of value (`gear`, `parking brake`, `outside temperature`, `odometer`, `tank`), and what it gives the phone (`no information, nothing sent`) |
+| `[Vehicle] first tank: reserve 0 (no), range 523 km, level 42 (no unit known: not sent), for the phone's sensor` | The cluster's tank: its reserve, its range and its level as they come |
+| `[Vehicle] 05.00 function 0x621 (wheel speed) answered an error: …` | A block refused a read (one line per function) |
 | `[SDR] sensor source: fuel diesel (read in the car), no EV connector` | At each session: the fuel told to the phone, and where it came from |
+| `[SDR] sensors: 7 removed, 1 added, day/night + driving status + the car's odometer, fuel, parking brake, gear, outside temperature; car GPS missing (phone GPS)` | At each session: the car's readings declared to the phone (`1 added`: ENVIRONMENT, which the template lacks) |
+| `[AASession] gear: the phone subscribed to the car's reading` | The phone started one of them |
 | `[GPS] layout external: speed sent 13.9 m/s (x3.6 = 50 km/h), … (the car's wheel speed)` | Every 30 s with a fix: where the speed sent comes from (`the car stands still: position held`, `the receiver's speed`, `no speed`) |
-| `[Vehicle] summary: wheel_speeds=1234 longest_gap_ms=110 engine_type=6` | At the end: speeds received, the longest wait between two, the engine type (`-1`: none came) |
+| `[Vehicle] summary: wheel_speeds=1234 longest_gap_ms=110 engine_type=6 statuses=57 gear_box=3 reverse_gear=1 hand_brake=2 standstill_brake=-1 outside_raw=110 odometer_km=48213 tank_level=42 reserve=0 range_km=523` | At the end: speeds received, the longest wait between two, the engine type (`-1`: none came), the other statuses received and each one's last raw value (`-1`: none came, or the connection was lost) |
 
 With *Keep logs*, a `[GPS]` line each time the speed starts or stops counting (`wheel speed 0: the position is held
 while the car stands still`, `wheel speed 48.3 km/h: sent with the receiver's position`, `no wheel speed within 1000
-ms: the receiver's speed, as without it`), 200 at most. The app's log says `navigation coding: variant 4, BMW factory
-navigation` when iDrive starts.
+ms: the receiver's speed, as without it`), 200 at most, and a `[Vehicle]` line at each change of the gear, the parking
+brake, the outside temperature, the odometer or the tank (`gear: GearBox 2, ReverseGear 1 = reverse (102)`), 200 at
+most. The app's log says `navigation coding: variant 4, BMW factory navigation` when iDrive starts.
 
 To be checked in a car first, in this order:
 
@@ -324,104 +517,18 @@ To be checked in a car first, in this order:
 5. The navigation coding on a car with BMW navigation (the reference G20) and on one without (the M2 F87 of #265): the
    `[GPS] car GNSS source` line and `@info|navigation|` in `aa-supervisor --compat`.
 6. An iPhone on CarPlay in the same car: CarPlay unchanged.
-
-## Assistant microphone processed by the car (experimental)
-
-Off by default, set by hand (no box in the menu yet), **tested on PC only**: never tried in a car yet. The Assistant
-normally hears `mic1`, the car's raw microphone. With this file, at each request of the phone's microphone, the service
-asks the car's own speech service for the processed microphone BMW's CarPlay gives Siri: echo cancellation (the music
-and the prompts the car plays, above all with *Android Auto sound*) and noise reduction. The service reads the file
-when it starts, and needs the controller reader (the default).
-
-What the copy of the car's system shows:
-
-- `micin` (`/usr/local/bin/micin`) serves `SUP_ENT_MICROPHONE`, MOST block `0xF9` instance `0x09`, function `0x200`
-  (`AUDIO_CTRL`): a StartResultAck `[handle][type][ctrl][rate][channels][resolution]`, `ctrl` 1 to start a processing
-  scenario, 0 to stop it. It answers whoever asked with a ResultAck `[handle][type][ctrl]`, `ctrl` `0xFF` when the
-  scenario did not open.
-- Its scenarios, by type: 0 `Handsfree_BT` and 1 `Handsfree_Siri` (a call and the voice control of a Bluetooth phone),
-  2 `Handsfree_VoIP`, 3 `AmxServerRecognition`, 4 to 6 CarPlay's call, Siri and FaceTime. The speech service (`natp`)
-  does the processing and, for type 2, writes the result at 16 kHz mono to the ALSA loopback whose other end,
-  `proxy_voip_in`, has Android Auto's microphone format. Type 2 is the one used: it fits that format (CarPlay's run at
-  44.1 kHz) and does not claim to be CarPlay.
-- `micin` holds one scenario at a time: a start while one is open changes nothing and still answers yes; a stop closes
-  only the type it names. A call on the car's Bluetooth opens its own from `btmtel`'s downlink (`0xF9.06.200`): while
-  ours is open, `micin` would skip it.
-
-So the service:
-
-- asks nothing during a call (iDrive's call status, or `btmtel`'s downlink on), while CarPlay's routes (`0x315`,
-  `0x317` to `0x31A`) are in the ConnectionMaster's table (an iPhone on CarPlay; with *Android Auto sound*, its own
-  routes aside), or while `proxy_voip_in` is busy (CarPlay or BMW's telematics using `micin`): `mic1` for that request;
-- otherwise starts type 2, reads `proxy_voip_in` once `micin` says yes, and stops it when the phone closes the
-  microphone;
-- keeps `mic1` until the next start of Android Auto when `micin` refuses, does not answer within 1 s (the stop is sent
-  all the same), or `proxy_voip_in` gives only silence for 1 s after the yes;
-- gives the rest of the request to `mic1` and stops the scenario at once when a call begins; a call's downlink seen
-  while ours may still be open is started again after our stop, as `micin` would have started it;
-- at its start, when the loopback is free, no call is in progress and `btmtel` says no downlink is on, stops a type 2
-  scenario that an earlier run, killed during a request, may have left.
-
-What it sends on the car's network, all over MOST through `vmostd`, on the controller reader's connection; nothing
-else, and no BMW file is changed:
-
-| Message | When |
-|---|---|
-| Shadow registration of `0xF9.09` (`micin`), `0xF9.06` (`btmtel`) and, without *Android Auto sound*, `0x03.00` | When the service starts; removed when it stops |
-| `F9.06.200` Get (`btmtel`'s downlink, read only) | When the service starts |
-| `03.00.C03` Get `[00 00]` (the ConnectionMaster's table, read only) | At each request, without *Android Auto sound* (with it, that box's last table is used) |
-| `F9.09.200` StartResultAck `[handle][02][01][10][01][02]` | Each request, once the checks pass |
-| `F9.09.200` StartResultAck `[handle][02][00][00][00][00]` | The microphone closed, a failure, a call, Android Auto stopping; once at the start for an earlier run's leftover |
-| `F9.09.200` StartResultAck `[handle][type][01][10][01][02]` | A call's downlink seen while ours may still have been open: its scenario, after our stop |
-
-The handles are `0xEB00` to `0xEBFF` (CarPlay's are `0xC3nn`, *Android Auto sound*'s `0xEAnn`). A request `vmostd`
-does not take is sent again 200 ms later.
-
-To turn it on, then stop and start Android Auto from its menu:
-
-```sh
-touch /var/local/data/AA/assistant-car-mic
-```
-
-To turn it off: `rm /var/local/data/AA/assistant-car-mic`, then stop and start Android Auto.
-
-With *Keep logs*, the service log says which microphone each request of the phone got, in one line:
-
-```text
-[Mic] request: proxy_voip_in, the car's processed microphone (micin answered in 80 ms, first sound after 40 ms; 4200 ms captured, 0 error(s))
-[Mic] request: mic1, not the car's processed microphone: a phone call is in progress
-[Mic] request: proxy_voip_in for 980 ms, then mic1: proxy_voip_in gave only silence for 1 s (off until Android Auto restarts)
-```
-
-A request on `mic1` also has the usual `open for the phone (mic1)` and `closed (…)` lines. At the start, the `[Mic]`
-ready line names `proxy_voip_in`, and `[CarMic]` lines follow the exchange step by step: `copies: micin on, btmtel on,
-…`, `start sent (0xEB00)`, `micin started the scenario in 80 ms`, `stop sent`, `btmtel's downlink 1 on`, `the
-downlink's scenario (type 0) asked again`, `refused: …`, `taken back: …`.
-
-To be checked in a car first, car parked, *Keep logs* ticked, in this order:
-
-1. Start: the `ready` line names `proxy_voip_in`; `[CarMic] copies: micin on, btmtel on`; a `stop of a scenario an
-   earlier run may have left sent` line.
-2. The Assistant, radio off: `[Mic] request: proxy_voip_in, …`, the question understood; the delay of `micin`'s answer
-   and of the first sound; the first words said right after the tone heard. `micin` rewrites `/tmp/imctrl` (5 bytes,
-   `00 10 01 02 …` for ours) each time it opens a scenario: `ls -l /tmp/imctrl` and `od -An -tx1 /tmp/imctrl` show it
-   followed the request.
-3. The same with loud music (radio, then with *Android Auto sound*), then with the windows open or the fan high:
-   recognition compared with the file removed.
-4. The car's sound during the Assistant: music volume, prompts and chimes as without the file.
-5. The Assistant during a call: `a phone call is in progress`, the call unchanged.
-6. A call coming in while speaking to the Assistant, then "call <a contact>" said to the Assistant: each call heard
-   both ways as usual; with the first, `taken back` and, if the call's downlink came while ours was open, `the
-   downlink's scenario (type 0) asked again`.
-7. The phone's voice control from the steering wheel, if it opens: as before.
-8. An iPhone on CarPlay in the same car: Siri and CarPlay's calls unchanged.
-
-What is not proven from the copy, and is checked by the steps above: that `micin`'s answers reach the service through
-`vmostd`'s copy, as the ConnectionMaster's do (otherwise each first request ends with `micin did not answer within 1 s`
-and `mic1`); that the speech service writes type 2's sound to the loopback and cancels the echo of what the speakers
-play (otherwise `gave only silence`, or no gain in step 3). If the service is killed during a request, the scenario
-stays open in `micin` until the next start of Android Auto, which stops it; a Bluetooth call in between could get no
-processing.
+7. Car parked, Android Auto started: the `[Vehicle] car data` line (both copies OK, every read sent), then a `[Vehicle]
+   first …` line for the gear, the parking brake, the outside temperature, the odometer and the tank. A kind without its
+   line does not reach the unit on this car (a block or a function `vmostd` does not let through): the `[SDR] sensors`
+   line of the next connection leaves it out.
+8. With *Keep logs*, an automatic gearbox through P, R, N, D, then S or M: the `[Vehicle] gear:` lines say park,
+   reverse, neutral, drive, and which `GearBox` values S and M give; on a manual car, reverse.
+9. The parking brake applied and released, with *Keep logs*: the `[Vehicle] parking brake:` lines, on a car with a
+   lever and on one with an electric brake (a G20: through `StateStandstillFunctions` when the contact says nothing).
+10. Against the cluster: the outside temperature (`outside_raw` / 2 - 40), the odometer, the range; and the tank's
+    `level` against the gauge (full, half, near empty): its unit, litres or a share of the tank, decides whether it can
+    go to the phone as its fuel level.
+11. Low fuel: `reserve 1 (reserve)` when the cluster warns, and what Google Maps then proposes.
 
 ## Logs
 
@@ -583,6 +690,6 @@ LD_LIBRARY_PATH=/usr/local/lib:/opt/hmi/lib:/usr/lib:/lib /opt/aa/aa-supervisor 
 
 ```sh
 ls -la /opt/aa /opt/hmi/data/ro/Plugins/EntryAad /var/local/data/AA
-grep -c libEntryAad /proc/$(pidof HmiMain3D)/maps   # plus de 0 : l'iDrive a chargé l'appli
-pidof aa-supervisor entry-aad                           # Android Auto en marche
+grep -c libEntryAad /proc/$(pidof HmiMain3D)/maps   # more than 0: iDrive loaded the app
+pidof aa-supervisor entry-aad                           # Android Auto running
 ```

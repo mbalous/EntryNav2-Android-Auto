@@ -82,6 +82,7 @@ $(eval $(call host-test,evo-ilm,platform/evo_ilm.cpp platform/evo_process.cpp))
 $(eval $(call host-test,video-presentation,platform/evo_video.cpp))
 $(eval $(call host-test,evo-input,platform/evo_touch.cpp platform/evo_knob.cpp platform/vmost_client.cpp,,-ldl))
 $(eval $(call host-test,car-vehicle,platform/car_vehicle.cpp platform/vmost_client.cpp,,-ldl))
+$(eval $(call host-test,car-sensors,core/car_inbox.cpp))
 $(eval $(call host-test,evo-control,platform/evo_control.cpp))
 $(eval $(call host-test,peek-timing,platform/peek_timing.cpp))
 $(eval $(call host-test,volume-state))
@@ -89,16 +90,20 @@ $(eval $(call host-test,sdr-g20,core/sdr_builder.cpp platform/evo_sdr_sensors.cp
 $(eval $(call host-test,evo-sdr,core/sdr_builder.cpp platform/evo_sdr_sensors.cpp,core))
 $(eval $(call host-test,evo-wlan,platform/evo_wlan.cpp platform/vmost_client.cpp,,-ldl))
 $(eval $(call host-test,evo-reboot,platform/evo_reboot.cpp platform/vmost_client.cpp,,-ldl))
-$(eval $(call host-test,evo-mic,platform/evo_mic.cpp platform/car_mic.cpp,,-ldl))
-$(eval $(call host-test,car-mic,platform/car_mic.cpp))
+$(eval $(call host-test,evo-mic,platform/evo_mic.cpp,,-ldl))
+$(eval $(call host-test,carplay-source,platform/carplay_source.cpp platform/vmost_client.cpp,,-ldl))
+$(eval $(call host-test,media-metadata))
 $(eval $(call host-test,audio-routes))
 $(eval $(call host-test,car-audio,platform/car_audio.cpp platform/evo_audio_out.cpp,,-ldl))
+$(eval $(call host-test,rate-converter))
 $(eval $(call host-test,spawn-attr))
 $(eval $(call host-test,popup-peek))
 $(eval $(call host-test,hold-machine,hmiapp/hold_machine.cpp))
 $(eval $(call host-test,child-reaper))
 $(eval $(call host-test,idrive-touch,hmiapp/idrive_touch.cpp))
 $(eval $(call host-test,vtable-check))
+$(eval $(call host-test,skip-hook))
+$(eval $(call host-test,voice-key))
 $(eval $(call host-test,posted-task))
 $(eval $(call host-test,pending-restart))
 $(eval $(call host-test,guard-file))
@@ -166,8 +171,9 @@ HOST_UNITS = evo-elf evo-input evo-control peek-timing volume-state volume-pill 
              hold-machine child-reaper idrive-touch vtable-check posted-task pending-restart guard-file \
              phone-audio-recall log-profile kept-log log-copy update-package update-install update-flow pb aa-messages \
              tcp-server wifi-link wireless-phone wireless-listen crash-handler fd-hygiene security-fs evo-reboot \
-             car-vehicle audio-routes
-HOST_ONLY_UNITS = spp-snapshot supervisor evo-ilm video-presentation evo-wlan evo-mic no-inherit car-mic car-audio
+             car-vehicle car-sensors audio-routes skip-hook voice-key
+HOST_ONLY_UNITS = spp-snapshot supervisor evo-ilm video-presentation evo-wlan evo-mic no-inherit carplay-source \
+                  media-metadata car-audio rate-converter
 HOST_KOMBI_UNITS = kombi-phone kombi-display kombi-graph kombi-guide kombi-client kombi-nav kombi-golden kombi-most \
                    kombi-offer
 HOST_USB_UNITS = usb-accessory usb-bridge usb-loop

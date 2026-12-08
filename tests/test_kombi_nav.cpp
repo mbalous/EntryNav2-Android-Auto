@@ -28,9 +28,36 @@ using kombitest::Bytes;
 using kombitest::FakeKombi;
 using kombitest::Step;
 
-int g_bmw = -1;
+std::atomic<int> g_bmw(-1);
 int bmwProbe() {
     return g_bmw;
+}
+
+// The BMW guidance's stop, as the watch calls it: counted; it ends that guidance, or not; answered, or not.
+std::atomic<int> g_stops(0);
+std::atomic<bool> g_stopEnds(true);
+bool bmwStop(std::string* why) {
+    ++g_stops;
+    if (g_stopEnds) {
+        g_bmw = 0;
+        return true;
+    }
+    *why = "org.freedesktop.DBus.Error.NoReply";
+    return false;
+}
+
+// Waits up to `seconds` for `count` stops: true when exactly that many were sent.
+bool stopsReach(int count, double seconds) {
+    for (double waited = 0; g_stops < count && waited < seconds; waited += 0.02) {
+        usleep(20000);
+    }
+    return g_stops == count;
+}
+
+// Waits `seconds`: true when still exactly `count` stops were sent.
+bool stopsStay(int count, double seconds) {
+    usleep(static_cast<useconds_t>(seconds * 1e6));
+    return g_stops == count;
 }
 
 bool exists(const std::string& path) {
@@ -46,20 +73,18 @@ void touch(const std::string& path) {
 // A temporary folder for the setting and marker files, and the arrows' settings for the fake KOMBI.
 struct Place {
     char dir[64];
-    std::string off, marker, single, mostMarker, mostLayout;
+    std::string off, marker, mostMarker, mostLayout;
     Place() {
         snprintf(dir, sizeof(dir), "/tmp/kombi-navXXXXXX");
         CHECK(mkdtemp(dir));
         off = std::string(dir) + "/kombi-off";
         marker = std::string(dir) + "/kombi-nav.shown";
-        single = std::string(dir) + "/kombi-single-maneuver";
         mostMarker = std::string(dir) + "/kombi-most.shown";
         mostLayout = std::string(dir) + "/kombi-most-layout";
     }
     ~Place() {
         unlink(off.c_str());
         unlink(marker.c_str());
-        unlink(single.c_str());
         unlink(mostMarker.c_str());
         unlink(mostLayout.c_str());
         unlink((mostLayout + ".new").c_str());
@@ -71,7 +96,6 @@ struct Place {
         c.clusterPort = port;
         c.offFile = off;
         c.markerFile = marker;
-        c.singleFile = single;
         c.guide.approachMiles = 0;
         return c;
     }
@@ -155,35 +179,17 @@ void tell(Arrows& arrows, const Step& step, int64_t metres, const char* text, in
     Arrows::onNavStatus(kNavPosition, &position[0], position.size(), &arrows);
 }
 
-// The configured file selects both the graph and its log once, before start(), even if the file changes meanwhile.
-void routeModeSelectedOnce() {
-    for (int single = 0; single < 2; ++single) {
-        FakeKombi k;
-        Place p;
-        if (single) {
-            touch(p.single);
-        }
-        Arrows arrows(p.config(k.port()));
-        if (single) {
-            CHECK(unlink(p.single.c_str()) == 0);
-        } else {
-            touch(p.single);
-        }
-
-        LogCapture log;
-        arrows.start();
-        const std::string lines = log.stop();
-        CHECK(lines.find(single ? "route graph: next maneuver only (14 requests)"
-                                : "route graph: whole captured route") != std::string::npos);
-        CHECK(lines.find(single ? "route graph: whole captured route" : "route graph: next maneuver only") ==
-              std::string::npos);
-
-        const size_t count = single ? 14 : 97;
-        tell(arrows, Step(7, "TEST ST"), 800, "0.5", kUnitMilesTenths);
-        CHECK(k.waitFor(count) && k.count() == count);
-        arrows.stop();
-        CHECK(k.count() == count + 6 && !exists(p.marker));
-    }
+// The whole captured route, as on the car: 97 requests for a route start, the cancel's 6 at the stop.
+void wholeRoute() {
+    FakeKombi k;
+    Place p;
+    Arrows arrows(p.config(k.port()));
+    arrows.start();
+    const size_t count = 97;
+    tell(arrows, Step(7, "TEST ST"), 800, "0.5", kUnitMilesTenths);
+    CHECK(k.waitFor(count) && k.count() == count);
+    arrows.stop();
+    CHECK(k.count() == count + 6 && !exists(p.marker));
 }
 
 void endToEnd() {
@@ -272,6 +278,104 @@ void bmwNavigationWins() {
         CHECK(!arrows.bmwGuiding());
         arrows.stop();
     }
+    g_bmw = -1;
+}
+
+// The stop's schedule, in explicit time (bmw_guidance_stop.hpp): one stop when the phone starts guiding and the BMW
+// navigation guides, one more if it still guides the check delay later, then it is left guiding and not stopped again
+// until that guidance ends. A start seen twice joins the run; no BMW guidance, or an unknown state, sends nothing.
+void bmwStopSchedule() {
+    typedef BmwGuidanceStop S;
+    {
+        S s(5.0);
+        CHECK(s.dueIn(0) < 0 && s.next(0, 1) == S::kNothing);  // nothing wanted: no stop
+        CHECK(s.want() && s.dueIn(0) == 0);
+        CHECK(s.next(0, 0) == S::kNothing && s.next(1, 1) == S::kNothing);  // not guiding: the want ends unsent
+        CHECK(s.want() && s.next(2, -1) == S::kNothing && s.next(3, 1) == S::kNothing);  // unknown: the same
+        CHECK(s.sentCount() == 0 && s.dueIn(3) < 0);
+    }
+    {
+        S s(5.0);  // the first stop works
+        CHECK(s.want() && s.next(10, 1) == S::kSend);
+        s.sent(10.5);
+        CHECK(s.want() && s.next(10.6, 1) == S::kNothing);  // the same start seen twice: one stop
+        CHECK(s.sentCount() == 1 && s.dueIn(11) == 4.5 && s.dueIn(16) == 0);
+        CHECK(s.next(12, 0) == S::kNothing && s.dueIn(12) < 0);
+        CHECK(s.next(20, 1) == S::kNothing);  // a later BMW guidance is not stopped unasked
+    }
+    {
+        S s(5.0);  // it keeps guiding: one more stop, then left guiding until that guidance ends
+        CHECK(s.want() && s.next(0, 1) == S::kSend);
+        s.sent(0);
+        CHECK(s.next(4.9, 1) == S::kNothing && s.next(5, 1) == S::kSend);
+        s.sent(5);
+        CHECK(s.sentCount() == 2 && s.next(9.9, 1) == S::kNothing);
+        CHECK(s.next(10, 1) == S::kKept && s.dueIn(10) < 0);
+        CHECK(s.next(30, 1) == S::kNothing);  // no third stop
+        CHECK(!s.want() && s.next(31, 1) == S::kNothing);
+        CHECK(s.next(32, 0) == S::kNothing);  // that guidance ended
+        CHECK(s.want() && s.next(33, 1) == S::kSend);
+    }
+}
+
+// Waits up to `seconds` for the BMW navigation kept its guidance through the stops; taken.
+bool keptWithin(Arrows& arrows, double seconds) {
+    for (double waited = 0; waited < seconds; waited += 0.02) {
+        if (arrows.takeBmwKept()) {
+            return true;
+        }
+        usleep(20000);
+    }
+    return false;
+}
+
+// The phone's guidance stops the BMW one through the watch (Arrows::stopBmwGuidance): sent on a fresh read that it
+// guides, at once rather than at the next 2 s read; one more stop if it still guides the check delay later, then the
+// phone is told, once, and no stop while that guidance lasts. Never without a BMW guidance, or without a stop or a
+// probe given to start().
+void bmwGuidanceStopped() {
+    FakeKombi k;
+    Place p;
+    ArrowsConfig c = p.config(k.port());
+    c.bmwStopCheckS = 0.4;
+    g_bmw = 0;
+    g_stops = 0;
+    g_stopEnds = true;
+    {
+        Arrows arrows(c);
+        arrows.start(&bmwProbe, &bmwStop);
+        CHECK(arrows.stopBmwGuidance() && stopsStay(0, 0.5));  // no BMW guidance: nothing sent
+        g_bmw = 1;
+        CHECK(arrows.stopBmwGuidance() && arrows.stopBmwGuidance());  // one start seen twice
+        CHECK(stopsReach(1, 1.5));
+        CHECK(stopsStay(1, 1.0) && !arrows.takeBmwKept());  // it stopped: no second stop
+        g_stopEnds = false;
+        g_bmw = 1;
+        CHECK(arrows.stopBmwGuidance() && stopsReach(2, 1.5));
+        CHECK(stopsReach(3, 1.5));  // still guiding 0.4 s later: one more
+        CHECK(keptWithin(arrows, 1.5) && !arrows.takeBmwKept() && stopsStay(3, 0.5));  // then left guiding
+        CHECK(!arrows.stopBmwGuidance() && stopsStay(3, 0.5));  // not stopped again while that guidance lasts
+        g_bmw = 0;
+        usleep(2500000);  // the watch reads its end (every 2 s)
+        g_bmw = 1;        // a new BMW guidance: stopped again
+        g_stopEnds = true;
+        CHECK(arrows.stopBmwGuidance() && stopsReach(4, 1.5));
+        arrows.stop();
+    }
+    g_bmw = 1;
+    {
+        Arrows arrows(c);
+        arrows.start(&bmwProbe);  // no stop given
+        CHECK(!arrows.stopBmwGuidance());
+        arrows.stop();
+    }
+    {
+        Arrows arrows(c);
+        arrows.start(nullptr, &bmwStop);  // no probe: no watch
+        CHECK(!arrows.stopBmwGuidance());
+        arrows.stop();
+    }
+    CHECK(g_stops == 4);
     g_bmw = -1;
 }
 
@@ -510,9 +614,11 @@ void configuredPort() {
 }  // namespace
 
 int main() {
-    routeModeSelectedOnce();
+    wholeRoute();
     endToEnd();
     bmwNavigationWins();
+    bmwStopSchedule();
+    bmwGuidanceStopped();
     offUntilNextSession();
     mostAloneWithEthernet();
     ethernetLeftToMost();
@@ -520,8 +626,9 @@ int main() {
     portFollowsOffers();
     configuredPort();
     puts(
-        "PASS kombi nav: route mode and log, menu setting, session end, exit, marker of a killed run, BMW navigation, "
-        "refusal, MOST cluster left alone by an Ethernet KOMBI, Ethernet KOMBI left once the MOST fields answered, "
-        "port announced by the cluster, followed, configured without announcement");
+        "PASS kombi nav: whole route, menu setting, session end, exit, marker of a killed run, BMW navigation, "
+        "its guidance stopped for the phone's (once, one more at most, never without it), refusal, MOST "
+        "cluster left alone by an Ethernet KOMBI, Ethernet KOMBI left once the MOST fields answered, port announced by "
+        "the cluster, followed, configured without announcement");
     return 0;
 }

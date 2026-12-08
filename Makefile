@@ -45,8 +45,8 @@ USB_OBJ = $(USB_SRC:.cpp=.o)
 DAEMON_SRC = platform/alps_spp.cpp platform/alps_spp_codec.cpp platform/evo_ap.cpp \
              platform/evo_ap_config.cpp platform/evo_spp_snapshot.cpp platform/evo_touch.cpp platform/evo_knob.cpp \
              platform/vmost_client.cpp platform/evo_control.cpp platform/evo_sdr_sensors.cpp platform/evo_mic.cpp \
-             platform/car_audio.cpp platform/car_mic.cpp platform/evo_audio_out.cpp $(KOMBI_SRC) platform/evo_bmw_guidance.cpp \
-             platform/evo_pill.cpp platform/peek_timing.cpp platform/wireless_loop.cpp platform/service_app.cpp \
+             platform/car_audio.cpp platform/carplay_source.cpp platform/evo_audio_out.cpp \
+             $(KOMBI_SRC) platform/evo_bmw_guidance.cpp platform/evo_pill.cpp platform/peek_timing.cpp platform/wireless_loop.cpp platform/service_app.cpp \
              platform/main.cpp platform/wifi_link.cpp platform/car_vehicle.cpp $(USB_SRC)
 DAEMON_OBJ = $(CORE_OBJ) $(DAEMON_SRC:.cpp=.o)
 SUPERVISOR_OBJ = tools/aa_supervisor.o platform/evo_spp_snapshot.o platform/alps_spp.o platform/alps_spp_codec.o \
@@ -58,8 +58,8 @@ CAPTURE_OBJ = tools/evo_capture.o
 ARM_OBJ = $(sort $(DAEMON_OBJ) $(PLATFORM_OBJ) $(SUPERVISOR_OBJ) $(CHECK_OBJ) $(CAPTURE_OBJ))
 # The service's modules tests/test_wireless_lifecycle.cpp links around its fake Alps link and handshake.
 LIFECYCLE_OBJ = $(PLATFORM_OBJ) platform/evo_touch.o platform/evo_knob.o platform/vmost_client.o platform/evo_control.o \
-                platform/evo_mic.o platform/car_audio.o platform/car_mic.o platform/evo_audio_out.o platform/evo_pill.o $(KOMBI_OBJ) \
-                platform/evo_bmw_guidance.o platform/peek_timing.o \
+                platform/evo_mic.o platform/car_audio.o platform/carplay_source.o \
+                platform/evo_audio_out.o platform/evo_pill.o $(KOMBI_OBJ) platform/evo_bmw_guidance.o platform/peek_timing.o \
                 platform/wifi_link.o platform/car_vehicle.o $(USB_OBJ)
 
 VIDEO_LIBS = -l:libxsvideo.so.4 -l:libdrm_omap.so.1 -l:libdrm.so.2 -lpthread -lrt
@@ -193,10 +193,12 @@ tests/fake-libasound-arm.so: tests/fake_libasound.c
 test-audio-arm-build: tests/fake-libasound-arm.so
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) tests/test_audio_routes.cpp -o tests/test-audio-routes-arm $(LDSHLIB)
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) tests/test_played_acks.cpp -o tests/test-played-acks-arm $(LDSHLIB)
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) tests/test_rate_converter.cpp -o tests/test-rate-converter-arm $(LDSHLIB)
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) tests/test_car_audio.cpp platform/car_audio.cpp platform/evo_audio_out.cpp \
 	    -o tests/test-car-audio-arm $(LDSHLIB) -lpthread -ldl -lrt
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) tests/test_car_mic.cpp platform/car_mic.cpp -o tests/test-car-mic-arm $(LDSHLIB) \
-	    -lpthread -lrt
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) tests/test_carplay_source.cpp platform/carplay_source.cpp platform/vmost_client.cpp \
+	    -o tests/test-carplay-source-arm $(LDSHLIB) -lpthread -ldl -lrt
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) tests/test_media_metadata.cpp -o tests/test-media-metadata-arm $(LDSHLIB)
 
 test-pb-arm-build:
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) tests/test_pb.cpp -o tests/test-pb-arm $(LDSHLIB) -lrt
@@ -207,6 +209,8 @@ test-spawn-arm-build:
 test-hmiapp-arm-build: hmiapp/libEntryAad.so
 	$(CXX) $(CXXFLAGS) tests/test_hmiapp_load.cpp -o tests/test-hmiapp-load-arm $(LDSHLIB) $(HMI_LIBDIRS) -ldl
 	$(CXX) $(CXXFLAGS) tests/test_hold_machine.cpp hmiapp/hold_machine.cpp -o tests/test-hold-machine-arm $(LDSHLIB)
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) tests/test_skip_hook.cpp -o tests/test-skip-hook-arm $(LDSHLIB) -lpthread
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) tests/test_voice_key.cpp -o tests/test-voice-key-arm $(LDSHLIB) -lpthread
 
 # LD_PRELOAD stub for the car's own LayerManagerControl (tests/test_real_lm_cli.py).
 test-lm-cli-arm-build:
@@ -215,10 +219,13 @@ test-lm-cli-arm-build:
 test-gps-arm-build:
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) tests/test_evo_gps.cpp -o tests/test-evo-gps-arm $(LDSHLIB) -lrt
 
-# The car's wheel speed and engine type (Vehicle 0x05.00) read on a fake vMOST connection.
+# What the car says of itself (Vehicle 0x05.00, Climate 0x71.00, the cluster 0xE0.00) read on a fake vMOST connection,
+# and its readings for the phone's sensors (core/car_sensors.hpp).
 test-vehicle-arm-build:
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) tests/test_car_vehicle.cpp platform/car_vehicle.cpp platform/vmost_client.cpp \
 	    -o tests/test-car-vehicle-arm $(LDSHLIB) -lpthread -ldl -lrt
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) tests/test_car_sensors.cpp core/car_inbox.cpp -o tests/test-car-sensors-arm \
+	    $(LDSHLIB) -lpthread -lrt
 
 test-supervisor-arm-build:
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) tests/test_spp_snapshot.cpp platform/evo_spp_snapshot.cpp -o tests/test-spp-snapshot-arm $(LDSHLIB)
