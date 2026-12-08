@@ -266,8 +266,7 @@ bool onStartRow(void*, const bmw::Parcel&) {
             return true;
         }
         forgetBootGuard();
-        // Connected: the row reads "Open Android Auto". Same path as the direct entry button (entry-direct), validated
-        // on the car.
+        // Connected: the row reads "Open Android Auto" (the same path as the old direct entry, validated on the car).
         if (readyToShow(readServiceState())) {
             g_hold.showAndHold("Open row", monoSeconds());
             return true;
@@ -303,7 +302,6 @@ bool onStopRow(void*, const bmw::Parcel&) {
 
 // Entry button "Android Auto" (iDrive Media menu): the app's menu, so Stop never requires Android Auto on screen;
 // its first row opens Android Auto. Android Auto starts if it is not running (it comes up by itself once connected).
-// With the entry-direct file: as CarPlay's, connected -> Android Auto on screen at once.
 bool onEntry(void* self, const bmw::Parcel&) {
     try {
         if (!g_runApp || !self) {
@@ -312,10 +310,6 @@ bool onEntry(void* self, const bmw::Parcel&) {
         bmw::PluginApp* app = static_cast<bmw::PluginApp*>(self);
         ServiceState d = readServiceState();
         alog("entry: Android Auto selected (service %s, pid %d)", d.state, d.pid);
-        if (access(contract::kEntryDirect, F_OK) == 0 && readyToShow(d)) {
-            g_hold.showAndHold("entry button", monoSeconds());
-            return true;
-        }
         app->triggerEvent(kEvOpenMenu);
         if (d.pid == 0 && !stopInProgress()) {
             forgetBootGuard();
@@ -680,6 +674,57 @@ void subscribeRun(void*) {
     }
 }
 
+// ---- iDrive's own skip decision (skip_hook.hpp, idrive_coding.cpp) --------------------------------------------------
+// On iDrive's thread, inside its dispatcher: a datagram to the service, which never waits, and one line (50 at most).
+// The service decides whether the phone gets it (the phone's music on the car's sound route).
+unsigned g_skipLogs = 0;
+void onIdriveSkip(int reason) {
+    try {
+        const char* message = skipMessage(reason);
+        const bool told = message && sendToService(message);
+        if (++g_skipLogs <= 50) {
+            if (message) {
+                alog("iDrive skip decision: %s (reason %d), %s", reason == kSkipNext ? "next" : "previous", reason,
+                     told ? "told to the service" : "no service to tell");
+            } else {
+                alog("iDrive skip decision: reason %d (a long push or its end), not sent", reason);
+            }
+        }
+    } catch (abi::__forced_unwind&) {
+        throw;  // a thread being cancelled
+    } catch (...) {
+        alog("exception in onIdriveSkip");
+    }
+}
+
+// ---- the steering wheel's voice key (voice_key.hpp, idrive_coding.cpp) ----------------------------------------------
+// On iDrive's thread, inside its dispatcher: at a press, iDrive's voice dialog set aside while Android Auto is on
+// screen (given back otherwise); the release of a short press then told to the service, which asks the phone for its
+// Assistant. Each event of the voice key logged, 30 at most.
+unsigned g_voiceLogs = 0;
+VoiceKeyPress g_voicePress;
+void onVoiceKey(int event) {
+    try {
+        int atPress = -1;
+        if (event == kVoiceDown) {
+            atPress = voiceKeyDialogAtPress(readServiceState().onScreen());
+        }
+        const bool ask = g_voicePress.onEvent(event, dialogReleaseIsOurs(atPress));
+        const bool told = ask && sendToService("voice");
+        if (++g_voiceLogs <= 30) {
+            alog("steering wheel voice key: %s%s%s%s", voiceKeyEventName(event), atPress >= 0 ? ", " : "",
+                 atPress >= 0 ? dialogAtPressName(atPress) : "",
+                 !ask   ? ""
+                 : told ? ", the Assistant asked of the service"
+                        : ", no service to tell");
+        }
+    } catch (abi::__forced_unwind&) {
+        throw;  // a thread being cancelled
+    } catch (...) {
+        alog("exception in onVoiceKey");
+    }
+}
+
 // ---- the app object -------------------------------------------------------------------------------------------------
 bool appOnInit(bmw::PluginApp* self) {
     try {
@@ -703,6 +748,8 @@ bool appOnInit(bmw::PluginApp* self) {
         writeIdriveCoding();   // the car's keys, brand and driver's side, for the service
         readDriveModePopup();  // only logged here: read again at each driving mode change
         g_touch.set(findTouchSwitch());
+        armSkipHook(&onIdriveSkip);
+        armVoiceKeyHook(&onVoiceKey);
         alog(
             "onInit: handlers registered, base onInit -> %d, start automatically %s, USB cable %s, phone's GPS %s, "
             "Android Auto sound %s",
@@ -742,6 +789,8 @@ void appOnFinalize(bmw::PluginApp* self) {
             g_touch.release();  // iDrive gets its touchscreen back, whatever was on screen
         }
         detachCarSignals();
+        disarmSkipHook();
+        disarmVoiceKeyHook();
         self->onFinalize();
     } catch (abi::__forced_unwind&) {
         throw;  // a thread being cancelled
@@ -803,6 +852,8 @@ void destroyApp(void* app) {
             g_stopShown = -1;
             detachCarSignals();
         }
+        disarmSkipHook();  // before HmiMain3D unloads the library (CAppManager::shutdown: destroy, then free)
+        disarmVoiceKeyHook();
         deletePluginApp(app);
     } catch (abi::__forced_unwind&) {
         throw;  // a thread being cancelled

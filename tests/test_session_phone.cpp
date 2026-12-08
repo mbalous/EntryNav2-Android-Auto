@@ -26,6 +26,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <initializer_list>
 #include <string>
 #include <vector>
@@ -264,21 +265,10 @@ void onNav(uint16_t id, const uint8_t* body, size_t len, void*) {
     event(format("nav %04x ", id) + (len ? hex(body, len) : std::string("-")));
 }
 
-// The golden was recorded on an M340i of 2019: the model and year come from a vehicle file, as on that car.
-char g_vehicleFile[96];
-void writeVehicleFile() {
-    snprintf(g_vehicleFile, sizeof(g_vehicleFile), "/tmp/entry-session-vehicle-%d", int(getpid()));
-    FILE* f = fopen(g_vehicleFile, "w");
-    if (!f || fputs("model=M340i\nyear=2019\n", f) < 0 || fclose(f) != 0) {
-        fprintf(stderr, "FAIL vehicle file\n");
-        exit(1);
-    }
-}
-
 void watch(aa::AASession& session, bool touch) {
     session.setTouchForwarding(touch);
-    session.setSoftwareVersion("1.3.33");   // the version the golden was recorded with; the service announces its own
-    session.setVehicleFile(g_vehicleFile);  // and the car it was recorded on
+    session.setSoftwareVersion("1.3.33");  // the version the golden was recorded with; the service announces its own
+    session.setCodedModel("M340i");        // and the car it was recorded on, of 2019 (the default year)
     session.setDisconnectCallback(onEnded);
     session.setVideoFrameCallback(onVideo);
     session.setCodecConfigCallback(onCodec);
@@ -1793,10 +1783,10 @@ void onSound(uint8_t channel, aa::AudioEvent ev, uint32_t config, const uint8_t*
     event(format("sound ch=%u %s config=%u ", channel, what, config) + (len ? hex(pcm, len) : std::string("-")));
 }
 
-// The channels a description declares, the audio type of each one's media sink (0 without one), and the key codes of
-// the input channel (7), when asked.
+// The channels a description declares, the audio type of each one's media sink (0 without one), the key codes of the
+// input channel (7) and the rates the music's sink (9) offers, in order, when asked.
 bool declared(const std::string& line, std::vector<unsigned>& channels, std::vector<unsigned>& audioTypes,
-              std::vector<unsigned>* inputKeys = nullptr) {
+              std::vector<unsigned>* inputKeys = nullptr, std::vector<unsigned>* mediaRates = nullptr) {
     const size_t at = line.find(" 0006 ");
     if (line.compare(0, 14, "hu ch=0 fl=0b ") != 0 || at == std::string::npos) {
         return false;
@@ -1842,6 +1832,9 @@ bool declared(const std::string& line, std::vector<unsigned>& channels, std::vec
     };
     channels.clear();
     audioTypes.clear();
+    if (mediaRates) {
+        mediaRates->clear();
+    }
     Reader top = {b, 0, b.size()};
     unsigned number = 0;
     uint64_t value = 0;
@@ -1858,8 +1851,17 @@ bool declared(const std::string& line, std::vector<unsigned>& channels, std::vec
                 id = static_cast<unsigned>(value);
             } else if (number == 3) {
                 Reader sink = {b, from, to};
-                while (sink.next(number, value, from, to)) {
+                size_t configFrom = 0, configTo = 0;
+                while (sink.next(number, value, configFrom, configTo)) {
                     type = number == 2 ? static_cast<unsigned>(value) : type;
+                    if (number == 3 && mediaRates && id == 9) {  // an audio configuration: its rate, field 1
+                        Reader config = {b, configFrom, configTo};
+                        uint64_t rate = 0;
+                        size_t unused = 0;
+                        while (config.next(number, rate, unused, unused) && number != 1) {
+                        }
+                        mediaRates->push_back(number == 1 ? static_cast<unsigned>(rate) : 0);
+                    }
                 }
             } else if (number == 4) {  // an input source: its key codes, field 1, packed
                 Reader source = {b, from, to};
@@ -1964,6 +1966,16 @@ std::string phoneSound() {
         audioTypeOf(channels, types, 8) != 1) {
         return "with the car's yes: channel 9 missing or the prompts not GUIDANCE: " + description[2];
     }
+    // The music offers one configuration, 48 kHz: a phone offered 44.1 kHz first closed every session before setting
+    // its sound up.
+    std::vector<unsigned> rates;
+    if (!declared(description[2], channels, types, nullptr, &rates) ||
+        rates != std::vector<unsigned>(1, aa::kMediaRate) || aa::kMediaRate != 48000) {
+        return "with the car's yes: the music does not offer 48 kHz alone: " + description[2];
+    }
+    if (!declared(description[0], channels, types, nullptr, &rates) || !rates.empty()) {
+        return "without the box: a music sink offered";
+    }
     if (!sounds[0].empty() || !sounds[1].empty() || lossSent[0] || lossSent[1]) {
         return "a session on Bluetooth reached the sound callback or told the phone of a loss";
     }
@@ -1980,6 +1992,84 @@ std::string phoneSound() {
     }
     if (!lossSent[2]) {
         return "with the car's yes, a posted loss did not reach the phone as AudioFocusNotification LOSS";
+    }
+    return std::string();
+}
+
+// The phone's track details (channel 12, 0x8003: title 1, artist 2, album 3; core/media_metadata.hpp): handed to the
+// callback when they change and only then; nothing for a message without them or a malformed one; the playback state
+// beside them changes nothing; each session starts from none, so the same details reach the callback again in the
+// next one. Kept out of the golden. An empty verdict: passed.
+std::vector<std::string> g_tracks;
+pthread_mutex_t g_tracksMutex = PTHREAD_MUTEX_INITIALIZER;
+void onTrack(const aa::MediaMetadata& m, void*) {
+    pthread_mutex_lock(&g_tracksMutex);
+    g_tracks.push_back(m.title + "|" + m.artist + "|" + m.album);
+    pthread_mutex_unlock(&g_tracksMutex);
+}
+Bytes trackMessage(const char* title, const char* artist, const char* album) {
+    Bytes body;
+    aa::pb::appendString(body, 1, title);
+    aa::pb::appendString(body, 2, artist);
+    aa::pb::appendString(body, 3, album);
+    aa::pb::appendUint(body, 6, 215);  // the duration: not kept
+    return bytes({0x80, 0x03}) + body;
+}
+std::string trackDetailsSession() {
+    int first[2], second[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, first) != 0 || socketpair(AF_UNIX, SOCK_STREAM, 0, second) != 0) {
+        return "socketpair";
+    }
+    pthread_mutex_lock(&g_tracksMutex);
+    g_tracks.clear();
+    pthread_mutex_unlock(&g_tracksMutex);
+    aa::AASession session;
+    watch(session, true);
+    session.setMediaMetadataCallback(onTrack, nullptr);
+    for (int run = 0; run < 2; ++run) {
+        int* fds = run ? second : first;
+        if (!session.start(fds[0])) {
+            return format("session %d start", run + 1);
+        }
+        std::vector<std::string> log;
+        Phone phone(fds[1], log);
+        phone.handshake();
+        phone.discover();
+        phone.send(12, kSealedCtl, bytes({0x00, 0x07, 0x08, 0x00, 0x10, 12}));
+        phone.send(12, kSealed, trackMessage("T1", "A1", "B1"));
+        if (run == 0) {
+            phone.send(12, kSealed, trackMessage("T1", "A1", "B1"));         // the same again: nothing
+            phone.send(12, kSealed, bytes({0x80, 0x01, 0x08, 0x02}));        // the playback state
+            phone.send(12, kSealed, bytes({0x80, 0x03, 0x30, 0x05}));        // no title, artist or album: nothing
+            phone.send(12, kSealed, bytes({0x80, 0x03, 0x0a, 0x09, 0x41}));  // cut: nothing
+            phone.send(12, kSealed, bytes({0x80, 0x03, 0x08, 0x01}));        // a varint for the title: nothing
+            phone.send(12, kSealed, trackMessage("T2", "A1", "B1"));
+            phone.send(12, kSealed, trackMessage("T1", "A1", "B1"));
+        }
+        phone.settle();
+        phone.leave();
+        if (!waitEnded(session)) {
+            return format("session %d did not end", run + 1);
+        }
+    }
+    session.stop();
+    close(first[1]);
+    close(second[1]);
+    pthread_mutex_lock(&g_tracksMutex);
+    const std::vector<std::string> got = g_tracks;
+    pthread_mutex_unlock(&g_tracksMutex);
+    const char* want[] = {"T1|A1|B1", "T2|A1|B1", "T1|A1|B1", "T1|A1|B1"};
+    std::string seen;
+    for (size_t i = 0; i < got.size(); ++i) {
+        seen += (i ? ", " : "") + got[i];
+    }
+    if (got.size() != 4) {
+        return "the callback had " + seen;
+    }
+    for (size_t i = 0; i < 4; ++i) {
+        if (got[i] != want[i]) {
+            return "the callback had " + seen;
+        }
     }
     return std::string();
 }
@@ -2033,6 +2123,133 @@ std::string carFuelAsked() {
         return "the car's diesel not declared alone in place of unleaded: " + description[2];
     }
     return std::string();
+}
+
+// The car's other readings (core/car_sensors.hpp), out of the golden: each discovery hands the platform's trim the
+// sensors the car gave a value for since the program started (none before the first, kept for the next phone of the
+// same session object); a sensor the phone starts gets its value at once, or a transient error while the car gives
+// none, then each change and only a change, and OK before the value once it is back. An empty verdict: passed.
+int g_trims = 0;
+uint32_t g_trimSensors = 0;
+int recordTrim(std::vector<uint8_t>&, uint32_t carSensors) {
+    ++g_trims;
+    g_trimSensors = carSensors;
+    return 0;
+}
+// The head unit's messages on the sensor channel since `from`, as "id body", joined with '|'.
+std::string sensorTrail(const std::vector<std::string>& log, size_t from) {
+    const std::string head = "hu ch=1 fl=0b ";
+    std::string trail;
+    for (size_t i = from; i < log.size(); ++i) {
+        if (log[i].compare(0, head.size(), head) == 0) {
+            trail += (trail.empty() ? "" : "|") + log[i].substr(head.size());
+        }
+    }
+    return trail;
+}
+std::string carReadingsTold(Link& link, std::vector<std::string>& log) {
+    Phone phone(link.phoneFd, log);
+    phone.handshake();
+    phone.discover();
+    if (g_trims != 1 || g_trimSensors != 0) {
+        return format("first discovery: the trim called %d times, with 0x%x", g_trims, g_trimSensors);
+    }
+    // GEAR started while the car gave nothing: the start response, then a transient error.
+    size_t from = log.size();
+    phone.send(1, kSealed, bytes({0x80, 0x01, 0x08, 0x08}));
+    phone.settle();
+    std::string trail = sensorTrail(log, from);
+    if (trail != "8002 0800|8004 08081002") {
+        return "gear started without a value: " + trail;
+    }
+    // Then the car's values, as they change.
+    struct Step {
+        const char* what;
+        bool hasGear;
+        int32_t gear;
+        bool hasOdometer;
+        const char* expected;
+    };
+    const Step steps[] = {
+        {"park", true, aa::kGearPark, false, "8004 08081001|8003 42020865"},
+        {"park again", true, aa::kGearPark, false, ""},
+        {"reverse", true, aa::kGearReverse, false, "8003 42020866"},
+        {"an odometer the phone did not start", true, aa::kGearReverse, true, ""},
+        {"no gear", false, 0, true, "8004 08081002"},
+        {"no gear again", false, 0, true, ""},
+        {"drive", true, aa::kGearDrive, true, "8004 08081001|8003 42020864"},
+    };
+    for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); ++i) {
+        aa::CarReadings r;
+        r.hasGear = steps[i].hasGear;
+        r.gear = steps[i].gear;
+        r.hasOdometer = steps[i].hasOdometer;
+        r.odometerKm = 12345;
+        from = log.size();
+        link.session.postCarReadings(r);
+        phone.settle();
+        trail = sensorTrail(log, from);
+        if (trail != steps[i].expected) {
+            return std::string(steps[i].what) + ": '" + trail + "' instead of '" + steps[i].expected + "'";
+        }
+    }
+    // Everything the car reads, before the phone leaves.
+    aa::CarReadings all;
+    all.hasGear = all.hasParkingBrake = all.hasTemperature = all.hasOdometer = all.hasFuelRange = all.hasLowFuel = true;
+    all.gear = aa::kGearDrive;
+    all.parkingBrake = false;
+    all.temperatureE3 = -5500;
+    all.odometerKm = 12345;
+    all.fuelRangeKm = 523;
+    all.lowFuel = false;
+    link.session.postCarReadings(all);
+    phone.leave();
+    if (!waitEnded(link.session)) {
+        return "the first phone's session did not end";
+    }
+    // The next phone, on the same session: the five sensors declared, each started gets the latest value.
+    int fds[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0 || !link.session.start(fds[0])) {
+        return "second connection";
+    }
+    Phone next(fds[1], log);
+    next.handshake();
+    next.discover();
+    std::string verdict;
+    if (g_trims != 2 || g_trimSensors != ((1u << 5) | (1u << 6) | (1u << 7) | (1u << 8) | (1u << 11))) {
+        verdict = format("second discovery: the trim called %d times, with 0x%x", g_trims, g_trimSensors);
+    }
+    from = log.size();
+    next.send(1, kSealed, bytes({0x80, 0x01, 0x08, 0x0b}));  // ENVIRONMENT
+    next.send(1, kSealed, bytes({0x80, 0x01, 0x08, 0x06}));  // FUEL
+    next.send(1, kSealed, bytes({0x80, 0x01, 0x08, 0x05}));  // ODOMETER
+    next.send(1, kSealed, bytes({0x80, 0x01, 0x08, 0x07}));  // PARKING_BRAKE
+    next.settle();
+    trail = sensorTrail(log, from);
+    if (verdict.empty() && trail !=
+                               "8002 0800|8003 5a0b0884d5ffffffffffffff01|8002 0800|8003 320610f8f51f1800|"
+                               "8002 0800|8003 2a0408bac407|8002 0800|8003 3a020800") {
+        verdict = "the next phone's sensors: " + trail;
+    }
+    next.leave();
+    if (!waitEnded(link.session) && verdict.empty()) {
+        verdict = "the second phone's session did not end";
+    }
+    close(fds[1]);
+    return verdict;
+}
+std::string carReadings() {
+    g_trims = 0;
+    g_trimSensors = 0;
+    aa::setDiscoveryTrim(recordTrim);
+    std::vector<std::string> log;
+    std::string verdict;
+    {
+        Link link;
+        verdict = carReadingsTold(link, log);
+    }
+    aa::setDiscoveryTrim(nullptr);
+    return verdict;
 }
 
 // Sound through Android Auto, the music acked as the car plays it (core/played_acks.hpp). With the output's counts
@@ -2329,6 +2546,156 @@ std::string carGuidance() {
     return verdict;
 }
 
+// The car's answer when the phone's guidance stops its own (setCarGuidanceStop), and how often it was asked.
+std::atomic<int> g_carStops(0);
+std::atomic<bool> g_carStopsIts(true);
+bool carStopsItsGuidance(void*) {
+    ++g_carStops;
+    return g_carStopsIts;
+}
+
+// The phone's guidance stops the car's (setCarGuidanceStop), with one phone through the steps below, then a second. The
+// car is asked once per start of the phone's guidance while it guides: the phone's PROJECTED request, or its guidance
+// state turning active; never for a repeat in the same guidance (rerouting included), never without the car's
+// guidance. With the car's yes the phone gets PROJECTED, a phone told NATIVE before gets it back unrequested; with its
+// no, or once the car kept guiding through its stops, NATIVE as before. A car's guidance started after the stop took is
+// the user's: NATIVE, as before. A new phone starts afresh. Kept out of the golden. An empty verdict: passed.
+std::string carGuidanceStopped() {
+    const Bytes asks = bytes({0x00, 0x0d, 0x08, 0x02}), releases = bytes({0x00, 0x0d, 0x08, 0x01});
+    const Bytes active = bytes({0x80, 0x03, 0x08, 0x01}), inactive = bytes({0x80, 0x03, 0x08, 0x02});
+    const Bytes rerouting = bytes({0x80, 0x03, 0x08, 0x03});
+    g_carStops = 0;
+    g_carStopsIts = true;
+    aa::AASession session;
+    watch(session, true);
+    session.setCarGuidanceStop(carStopsItsGuidance, nullptr);
+    int pair[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair) != 0 || !session.start(pair[0])) {
+        return "no session";
+    }
+    std::vector<std::string> log;
+    Phone phone(pair[1], log);
+    phone.handshake();
+    phone.discover();
+    std::string verdict;
+    // Each step: what the phone was told so far (PROJECTED, NATIVE) and how often the car was asked.
+    struct Want {
+        const char* step;
+        unsigned projected, native;
+        int stops;
+    };
+    const auto check = [&](const Want& want) {
+        if (verdict.empty() && (focusTold(log, false) != want.projected || focusTold(log, true) != want.native ||
+                                g_carStops != want.stops)) {
+            verdict = format("%s: %u PROJECTED, %u NATIVE, %d stop(s) asked; want %u, %u, %d", want.step,
+                             focusTold(log, false), focusTold(log, true), static_cast<int>(g_carStops), want.projected,
+                             want.native, want.stops);
+        }
+    };
+    PrintedLines printed;
+    session.postCarGuidance(true);
+    phone.settle();
+    phone.send(10, kSealed, active);  // started by its state: asked, nothing to tell a phone never given a focus
+    phone.settle();
+    session.postCarKeptGuidance();
+    phone.settle();
+    check({"started by its state, then kept", 0, 0, 1});
+    phone.send(0, kSealed, asks);  // the same guidance, after the car kept its own: NATIVE
+    phone.send(10, kSealed, inactive);
+    phone.send(0, kSealed, releases);
+    phone.settle();
+    check({"kept, then the phone's guidance ends", 0, 2, 1});
+    phone.send(0, kSealed, asks);  // a start: asked, PROJECTED
+    phone.send(10, kSealed, active);
+    phone.send(10, kSealed, rerouting);
+    phone.send(10, kSealed, active);
+    phone.send(0, kSealed, asks);  // the same guidance: not asked again, still PROJECTED
+    phone.settle();
+    check({"started by its request", 2, 2, 2});
+    session.postCarGuidance(false);  // the stop took: nothing to tell
+    phone.settle();
+    session.postCarGuidance(true);  // the user starts a car's route over the phone's: NATIVE, as before
+    phone.settle();
+    phone.send(0, kSealed, asks);
+    phone.settle();
+    check({"a car's guidance started after the stop", 2, 4, 2});
+    phone.send(10, kSealed, inactive);
+    phone.send(10, kSealed, active);  // a new start, by its state: asked, PROJECTED back unrequested
+    phone.settle();
+    check({"a phone told NATIVE starts again", 3, 4, 3});
+    session.postCarKeptGuidance();  // kept through the stops: NATIVE once, unrequested
+    phone.settle();
+    session.postCarKeptGuidance();
+    phone.settle();
+    phone.send(0, kSealed, asks);
+    phone.settle();
+    check({"kept", 3, 6, 3});
+    g_carStopsIts = false;  // the car's no (its keep file): NATIVE, as before
+    phone.send(0, kSealed, releases);
+    phone.send(0, kSealed, asks);
+    phone.settle();
+    check({"the car's no", 3, 8, 4});
+    g_carStopsIts = true;
+    session.postCarGuidance(false);  // no car's guidance: never asked
+    phone.send(0, kSealed, releases);
+    phone.send(0, kSealed, asks);
+    phone.send(10, kSealed, inactive);
+    phone.send(10, kSealed, active);
+    phone.settle();
+    check({"without the car's guidance", 5, 8, 4});
+    session.postCarGuidance(true);  // the phone holds PROJECTED: NATIVE, as before
+    phone.send(10, kSealed, inactive);
+    phone.send(10, kSealed, active);  // a start: asked, PROJECTED back; the phone leaves with the stop under way
+    phone.settle();
+    check({"leaving while the car stops its guidance", 6, 9, 5});
+    const bool caught = printed.caught();
+    const std::string text = printed.text();
+    const unsigned asked = occurrences(text, "NavigationFocusResponse(PROJECTED, the car's navigation stops guiding");
+    const unsigned back = occurrences(text, "the car's navigation stops guiding for it: navigation focus PROJECTED");
+    const unsigned kept = occurrences(text, "the car's navigation kept guiding: navigation focus NATIVE, told");
+    if (verdict.empty() && (!caught || asked != 2 || back != 2 || kept != 1)) {
+        verdict = format(
+            "the session's log: %u, %u and %u line(s) for the answers, the focus back and the car kept; "
+            "want 2, 2 and 1",
+            asked, back, kept);
+    }
+    phone.leave();
+    if (verdict.empty() && !waitEnded(session)) {
+        verdict = "the session did not end";
+    }
+    close(pair[1]);
+    // A new phone starts afresh: nothing of the last one's guidance or of the stop for it, nor of what the car posted
+    // between the two phones (a change of its guidance, a guidance kept).
+    session.postCarGuidance(false);
+    session.postCarGuidance(true);
+    session.postCarKeptGuidance();
+    int next[2];
+    if (verdict.empty() && (socketpair(AF_UNIX, SOCK_STREAM, 0, next) != 0 || !session.start(next[0]))) {
+        verdict = "second phone: no session";
+    } else if (verdict.empty()) {
+        std::vector<std::string> secondLog;
+        Phone second(next[1], secondLog);
+        second.handshake();
+        second.discover();
+        second.send(0, kSealed, bytes({0x00, 0x0d}));  // no type: no start, no stop under way: NATIVE
+        second.send(0, kSealed, asks);                 // its first start: asked, PROJECTED
+        second.settle();
+        session.postAudioLoss();  // another turn of car input
+        second.settle();
+        if (focusTold(secondLog, false) != 1 || focusTold(secondLog, true) != 1 || g_carStops != 6) {
+            verdict = format("second phone: %u PROJECTED, %u NATIVE, %d stop(s) asked; want 1, 1, 6",
+                             focusTold(secondLog, false), focusTold(secondLog, true), static_cast<int>(g_carStops));
+        }
+        second.leave();
+        if (verdict.empty() && !waitEnded(session)) {
+            verdict = "second phone: the session did not end";
+        }
+        close(next[1]);
+    }
+    session.stop();
+    return verdict;
+}
+
 void timedOut(int) {
     static const char msg[] = "FAIL test-session-phone: no progress\n";
     ssize_t w = write(2, msg, sizeof(msg) - 1);
@@ -2376,7 +2743,6 @@ int main(int argc, char** argv) {
     const char* golden = writing ? argv[2] : (argc == 2 ? argv[1] : "tests/fixtures/session_phone.golden");
     signal(SIGPIPE, SIG_IGN);
     signal(SIGALRM, timedOut);
-    writeVehicleFile();
     alarm(300);
     SSL_library_init();
     SSL_load_error_strings();
@@ -2424,7 +2790,13 @@ int main(int argc, char** argv) {
     takeEvents();
     const std::string guidance = writing ? std::string() : carGuidance();
     takeEvents();
+    const std::string guidanceStopped = writing ? std::string() : carGuidanceStopped();
+    takeEvents();
     const std::string fuel = writing ? std::string() : carFuelAsked();
+    takeEvents();
+    const std::string tracks = writing ? std::string() : trackDetailsSession();
+    takeEvents();
+    const std::string readings = writing ? std::string() : carReadings();
     takeEvents();
     const bool oversized = writing || streamVideo(2);
     fflush(stdout);
@@ -2541,6 +2913,19 @@ int main(int argc, char** argv) {
         return 1;
     }
     puts("PASS session, the car's fuel: asked once at each discovery, declared when the car says it");
+    if (!tracks.empty()) {
+        printf("FAIL session, the track's details: %s\n", tracks.c_str());
+        return 1;
+    }
+    puts(
+        "PASS session, the track's details: handed over when they change, none from a bad message, again each session");
+    if (!readings.empty()) {
+        printf("FAIL session, the car's readings: %s\n", readings.c_str());
+        return 1;
+    }
+    puts(
+        "PASS session, the car's readings: declared once given, each started sensor its value at once, a change only, "
+        "a transient error while none, OK once back, the latest to the next phone");
     if (!musicAcks.empty()) {
         printf("FAIL session, music acked as played: %s\n", musicAcks.c_str());
         return 1;
@@ -2555,5 +2940,12 @@ int main(int argc, char** argv) {
     puts(
         "PASS session, the car's own guidance: navigation focus NATIVE while it guides, told once to a phone holding "
         "it, PROJECTED otherwise and after");
+    if (!guidanceStopped.empty()) {
+        printf("FAIL session, the car's guidance stopped for the phone's: %s\n", guidanceStopped.c_str());
+        return 1;
+    }
+    puts(
+        "PASS session, the car's guidance stopped for the phone's: asked once per start of the phone's guidance while "
+        "it guides, PROJECTED with its yes, NATIVE with its no or once it kept guiding");
     return 0;
 }

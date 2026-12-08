@@ -61,6 +61,12 @@ unsigned guidanceRate(uint32_t config) {
     return kGuidanceRates[config < n ? config : 0];
 }
 
+// The music's rate, as the configuration the phone's start names: the template's only one (0) is 48 kHz; 0 for one the
+// discovery did not offer.
+unsigned mediaRate(uint32_t config) {
+    return config == 0 ? aa::kMediaRate : 0;
+}
+
 }  // namespace
 
 void CarAudio::setCarForTest(const char* procDir, const char* wlanFlag) {
@@ -79,13 +85,18 @@ CarAudio::CarAudio()
       refusalLogged_(false),
       sessionRefusalLogged_(false),
       details_(false),
+      mediaRate_(aa::kMediaRate),
       guidanceRate_(kGuidanceRates[0]),
       mediaWasOpen_(false),
       guidanceWasOpen_(false),
+      guidanceOpenOn_(kGuidancePcm),
       shadowAsked_(false),
       shadowed_(false),
       mediaStream_(false),
-      mediaAsked_(false) {
+      mediaAsked_(false),
+      mediaUnknown_(false),
+      converter_(aa::kMediaRate, kCarRate, kMediaChannels),
+      clipped_(0) {
     pthread_mutex_init(&mu_, nullptr);
     // The lead the music's acks give the phone, its whole window, and the message the last ack lets in.
     media_.roomFor(aa::PlayedAcks::kWindow + 1, aa::PlayedAcks::kLeadMs);
@@ -186,12 +197,21 @@ void CarAudio::onAudio(uint8_t channel, aa::AudioEvent event, uint32_t config, c
     const uint32_t now = monoMs();
     if (channel == aa::channel::kMediaAudio) {
         if (event == aa::AudioEvent::kStart) {
-            a->media_.format(kMediaRate, kMediaChannels);
-            a->mediaStream_ = true;
+            // At the rate the phone says it took, never one assumed: a configuration not offered is not played.
+            const unsigned rate = mediaRate(config);
+            a->mediaUnknown_ = !rate;
+            if (rate) {
+                a->converter_.reset();  // a new stream: nothing of the last one in the filter
+                a->mediaRate_ = kCarRate;
+                a->media_.format(kCarRate, kMediaChannels);
+            } else if (a->details_) {
+                ELOG("CarAudio", "music: the phone named configuration %u, not offered: not played", config);
+            }
+            a->mediaStream_ = rate != 0;
             a->mediaAsked_ = false;
         } else if (event == aa::AudioEvent::kStop) {
             a->mediaStream_ = false;  // paused: the route stays, as CarPlay keeps it
-        } else {
+        } else if (!a->mediaUnknown_) {
             if (a->mediaStream_ && !a->mediaAsked_) {
                 // At its first sound, not at its start: a phone may start the stream with nothing to play.
                 a->mediaAsked_ = true;
@@ -199,7 +219,11 @@ void CarAudio::onAudio(uint8_t channel, aa::AudioEvent event, uint32_t config, c
                 a->routes_.mediaStarted(now);
                 pthread_mutex_unlock(&a->mu_);
             }
-            a->media_.push(pcm, len);
+            // To the car's 44.1 kHz, as BMW's CarPlay writes its music: the plug then converts nothing.
+            a->converted_.clear();
+            a->converter_.convert(pcm, len, a->converted_);
+            a->clipped_ = static_cast<unsigned>(a->converter_.clipped());
+            a->media_.push(a->converted_.data(), a->converted_.size());
         }
     } else if (channel == aa::channel::kGuidanceAudio) {
         if (event == aa::AudioEvent::kData) {
@@ -232,11 +256,25 @@ bool CarAudio::takenQuery(uint8_t channel, uint32_t* given, uint32_t* taken, uin
 void CarAudio::sessionEnded() {
     mediaStream_ = false;
     mediaAsked_ = false;
+    mediaUnknown_ = false;
+    converter_.reset();
     pthread_mutex_lock(&mu_);
     routes_.sessionEnded(monoMs());
     pthread_mutex_unlock(&mu_);
     media_.clear();
     guidance_.clear();
+}
+
+void CarAudio::microphone(bool open) {
+    pthread_mutex_lock(&mu_);
+    routes_.microphone(open, monoMs());
+    pthread_mutex_unlock(&mu_);
+}
+
+void CarAudio::callChanged(bool inCall) {
+    pthread_mutex_lock(&mu_);
+    routes_.callChanged(inCall);
+    pthread_mutex_unlock(&mu_);
 }
 
 bool CarAudio::wants(const VmostMsgView& m) const {
@@ -287,19 +325,26 @@ bool CarAudio::send(uint32_t nowMs, VmostPort& port) {
 }
 
 void CarAudio::sync(uint32_t nowMs) {
-    // An output that was allowed and never opened: the route is of no use, everything is given back.
-    const bool failed = media_.failing(nowMs) || guidance_.failing(nowMs);
+    // An output that was allowed and never opened: the route is of no use, everything is given back; on tts, only the
+    // speech route is given up, the prompts' route takes the voice.
+    const bool mediaFailed = media_.failing(nowMs), promptFailed = guidance_.failing(nowMs);
     pthread_mutex_lock(&mu_);
-    if (failed) {
+    const bool speechFailed = promptFailed && routes_.promptOnSpeech();
+    if (speechFailed) {
+        routes_.speechOutputFailed();
+    }
+    if (mediaFailed || (promptFailed && !speechFailed)) {
         routes_.outputFailed(nowMs);
     }
     const bool mediaHeld = routes_.mediaHeld(), guidanceHeld = routes_.guidanceHeld();
+    const bool onSpeech = routes_.promptOnSpeech();
     const bool promptDropped = routes_.takeGuidanceDropped();
     pthread_mutex_unlock(&mu_);
     if (promptDropped) {
         guidance_.clear();  // not heard: it must not play before the next prompt
     }
     media_.allow(mediaHeld);
+    guidance_.device(onSpeech ? kVoicePcm : kGuidancePcm);  // the output of the prompt's route, before it may play
     guidance_.allow(guidanceHeld);
     // A route goes back only once its output is closed (the thread closes within its wait slice): the player the car
     // connects next must be able to open it.
@@ -341,7 +386,11 @@ void CarAudio::logDetails() {
     if (mediaOpen != mediaWasOpen_) {
         mediaWasOpen_ = mediaOpen;
         if (mediaOpen) {
-            ELOG("CarAudio", "music output %s opened (%u Hz, %u ch)", kMediaPcm, kMediaRate, kMediaChannels);
+            ELOG("CarAudio", "music output %s opened (%u Hz, %u ch, the phone's %u Hz converted)", kMediaPcm,
+                 mediaRate_.load(), kMediaChannels, aa::kMediaRate);
+        } else if (clipped_.load()) {
+            ELOG("CarAudio", "music output %s closed (%u samples clipped by the conversion so far)", kMediaPcm,
+                 clipped_.load());
         } else {
             ELOG("CarAudio", "music output %s closed", kMediaPcm);
         }
@@ -349,9 +398,10 @@ void CarAudio::logDetails() {
     if (guidanceOpen != guidanceWasOpen_) {
         guidanceWasOpen_ = guidanceOpen;
         if (guidanceOpen) {
-            ELOG("CarAudio", "prompt output %s opened (%u Hz, 1 ch)", kGuidancePcm, guidanceRate_.load());
+            guidanceOpenOn_ = guidance_.device();
+            ELOG("CarAudio", "prompt output %s opened (%u Hz, 1 ch)", guidanceOpenOn_, guidanceRate_.load());
         } else {
-            ELOG("CarAudio", "prompt output %s closed", kGuidancePcm);
+            ELOG("CarAudio", "prompt output %s closed", guidanceOpenOn_);
         }
     }
 }
@@ -419,16 +469,6 @@ bool CarAudio::musicOnRoute(void* self) {
     const bool held = a->routes_.mediaHeld();
     pthread_mutex_unlock(&a->mu_);
     return held;
-}
-
-CarMic::Routes CarAudio::carPlayRoutes(void* self) {
-    CarAudio* a = static_cast<CarAudio*>(self);
-    pthread_mutex_lock(&a->mu_);
-    const CarMic::Routes routes = !a->routes_.tableRead()    ? CarMic::kRoutesUnknown
-                                  : a->routes_.carPlayHeld() ? CarMic::kRoutesCarPlay
-                                                             : CarMic::kRoutesFree;
-    pthread_mutex_unlock(&a->mu_);
-    return routes;
 }
 
 void CarAudio::audioButton() {

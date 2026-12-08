@@ -5,20 +5,28 @@
 //
 // The phone's media goes to the ALSA output "entertainment", its prompts to "carplay_alt" (evo_audio_out.hpp), each
 // heard once the car's ConnectionMaster has connected CarPlay's route behind it (audio_routes.hpp): 0x315 for the
-// media, 0x31A for a prompt. Those requests go through the iDrive controller reader's vMOST connection (VmostPeer, as
-// the F-series cluster's fields): with the box unticked, or without that reader, nothing of this runs.
+// media, 0x31A for a prompt. The Assistant's voice, on the prompts' channel during a microphone session and the answer
+// that follows, goes to "tts" under 0x319, Siri's route, with 0x31A as before when 0x319 cannot be had (a call, a
+// refusal). Those requests go through the iDrive controller reader's vMOST connection (VmostPeer, as the F-series
+// cluster's fields): with the box unticked, or without that reader, nothing of this runs.
+//
+// The phone sends its music at 48 kHz, the one configuration the discovery offers (aa::kMediaRate): a start that names
+// another is not played. The car's DSP runs at 44.1 kHz: the service converts the music itself
+// (core/rate_converter.hpp) and the output opens at 44.1 kHz, as BMW's CarPlay writes its own, instead of leaving it
+// to the plug's linear interpolation.
 //
 // The phone's music is acked as the media output plays it (takenQuery, core/played_acks.hpp): the phone keeps a lead
-// and its window of messages ahead of the car's clock instead of running on its own, and its prompts are acked as they
-// come.
+// and its window of messages ahead of the car's clock instead of running on its own, in bytes of the output's format,
+// and its prompts are acked as they come.
 //
 // Bluetooth stays the fallback: a session's discovery declares the media and guidance sinks only once the start check
 // passed (a car with Wi-Fi, where BMW's CARPLAY runs; the car's libasound loads; the ConnectionMaster gave its table,
 // CarPlay's routes not in use), when the last table read does not show CarPlay's routes held, and when CARPLAY runs at
 // that moment: it answers the car for its AuxiliaryInput source behind both routes. A route refused or never answered,
 // an output that never opens, or the vMOST link lost refuses it for the next sessions; the session that runs goes on,
-// its sound dropped, and the phone is told it lost the sound so that it pauses. The reason is logged once per service
-// run, and a reason that holds for one session only (CARPLAY not running, CarPlay's routes held) once too.
+// its sound dropped, and the phone is told it lost the sound so that it pauses (0x319 aside: its voice goes to 0x31A).
+// The reason is logged once per service run, and a reason that holds for one session only (CARPLAY not running,
+// CarPlay's routes held) once too.
 // In the maintenance profile (keepLogs), the exchange with the ConnectionMaster is logged step by step, and the
 // outputs' opening and closing; otherwise nothing more than those refusal lines. Calls stay on Bluetooth (HFP): nothing
 // here touches them.
@@ -30,22 +38,26 @@
 #include <stdint.h>
 
 #include <atomic>
+#include <vector>
 
 #include "aa_protocol.hpp"
 #include "audio_routes.hpp"
-#include "car_mic.hpp"
 #include "evo_audio_out.hpp"
+#include "rate_converter.hpp"
 #include "vmost_client.hpp"
 
 namespace evo {
 
-// The car's outputs, as BMW's CarPlay names them in the HU's /etc/asound.conf.
+// The car's outputs, as BMW's CarPlay names them in the HU's /etc/asound.conf: plugs on the DSP's 44.1 kHz channels.
 const char kMediaPcm[] = "entertainment";   // plug on the DSP's channels 0 and 1
 const char kGuidancePcm[] = "carplay_alt";  // plug on its channel 6, mono
-// The phone's formats, as the discovery template offers them: media 48 kHz stereo, guidance its configurations 0
-// (16 kHz) and 1 (48 kHz), mono. s16le.
-const unsigned kMediaRate = 48000, kMediaChannels = 2;
+const char kVoicePcm[] = "tts";             // plug on its channel 5, mono: Siri's, under 0x319
+// The phone's formats, as the discovery template offers them: media aa::kMediaRate (48 kHz) stereo, guidance its
+// configurations 0 (16 kHz) and 1 (48 kHz), mono. s16le.
+const unsigned kMediaChannels = 2;
 const unsigned kGuidanceRates[] = {16000, 48000};
+// The car's DSP rate: the media output's.
+const unsigned kCarRate = 44100;
 // What may wait before its route is granted or the output plays: a second of music, 4 s of prompt (older sound is
 // dropped rather than played late).
 const unsigned kMediaWaitMs = 1000, kGuidanceWaitMs = 4000;
@@ -82,6 +94,12 @@ public:
     // AASession's AudioTakenQuery: the media output's counts and format; false for the prompts, acked as they come.
     static bool takenQuery(uint8_t channel, uint32_t* given, uint32_t* taken, uint32_t* perSecond, void* self);
     void sessionEnded();
+    // The phone's microphone opened or closed (the Assistant): the voice that follows is for the speech route.
+    void microphone(bool open);
+
+    // ---- any thread ----
+    // iDrive's call status (ServiceApp's "call" command): no speech route during a call.
+    void callChanged(bool inCall);
 
     // ---- VmostPeer (the controller reader's thread) ----
     bool wants(const VmostMsgView& m) const override;
@@ -93,9 +111,6 @@ public:
     // EvoKnob's TrackKeysQuery (the same thread): the car plays the phone's music now, its route held. iDrive then
     // hands the wheel's track rocker to CarPlay's source, which has no phone: the rocker goes to the phone instead.
     static bool musicOnRoute(void* self);
-    // The Assistant's processed microphone (CarMic::RoutesQuery, the same thread): CarPlay's routes in the last table
-    // read, ours aside; unknown before the first.
-    static CarMic::Routes carPlayRoutes(void* self);
     // The audio knob pressed (EvoKnob, through ServiceApp; the same thread): iDrive mutes or switches the sound off.
     // The music's route leaving the car's table soon after is the driver's doing: it is not asked for again.
     void audioButton();
@@ -115,7 +130,8 @@ private:
 
     mutable pthread_mutex_t mu_;
     audio::AudioRoutes routes_;  // under mu_
-    EvoAudioOut media_, guidance_;
+    EvoAudioOut media_;
+    EvoAudioOut guidance_;  // the prompts': on carplay_alt, or tts while the prompt of the moment is on 0x319
     LossCallback loss_;
     void* lossUser_;
     bool started_;
@@ -123,14 +139,20 @@ private:
     const char* startRefusal_;
     std::atomic<bool> refusalLogged_, sessionRefusalLogged_;
     bool details_;                        // the maintenance profile
+    std::atomic<unsigned> mediaRate_;     // the music output's rate, for the log
     std::atomic<unsigned> guidanceRate_;  // the prompts' rate, for the log
     // The reader's thread only.
     bool mediaWasOpen_, guidanceWasOpen_;
-    bool shadowAsked_;  // the copy of the ConnectionMaster's messages was asked for
-    bool shadowed_;     // and vmostd took it
+    const char* guidanceOpenOn_;  // the prompts' output opened on that ALSA output
+    bool shadowAsked_;            // the copy of the ConnectionMaster's messages was asked for
+    bool shadowed_;               // and vmostd took it
     // The session's thread only.
-    bool mediaStream_;  // the phone's media stream is started
-    bool mediaAsked_;   // its route was asked for since, at its first sound
+    bool mediaStream_;                // the phone's media stream is started
+    bool mediaAsked_;                 // its route was asked for since, at its first sound
+    bool mediaUnknown_;               // its start named a configuration the discovery did not offer: not played
+    aa::RateConverter converter_;     // the music to the car's 44.1 kHz
+    std::vector<uint8_t> converted_;  // what it gave for the message of the moment
+    std::atomic<unsigned> clipped_;   // samples it clipped, for the log
 };
 
 }  // namespace evo

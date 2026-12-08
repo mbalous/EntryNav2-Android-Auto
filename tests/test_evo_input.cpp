@@ -310,12 +310,20 @@ static void trackRockerRead(const char* lib) {
         CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
         CHECK(countOf(l, "send addr=ffff 15.02.400 op=1") == 1);
         CHECK(countOf(l, "send addr=ffff 15.02.511 op=1") == (withKeys ? 1u : 0u));
+        // The other skip inputs, read once each with the track keys only: the wheel's and the centre console's.
+        static const char* const others[] = {"15.02.512", "15.02.513", "15.02.c30", "15.02.c31", "15.0c.c07"};
+        for (size_t i = 0; i < sizeof(others) / sizeof(others[0]); ++i) {
+            CHECK(countOf(l, (std::string("send addr=ffff ") + others[i] + " op=1 len=0").c_str()) ==
+                  (withKeys ? 1u : 0u));
+        }
     }
     close(s);
     unlink(sock.c_str());
     unlink(log.c_str());
     rmdir(dir);
-    puts("PASS controller reader: the track rocker's read only with track keys (sound through Android Auto)");
+    puts(
+        "PASS controller reader: the track rocker's read and the other skip inputs' only with track keys (sound "
+        "through Android Auto)");
 }
 
 int main(int argc, char** argv) {
@@ -976,6 +984,193 @@ int main(int argc, char** argv) {
         kk.onMessage(sv);
         CHECK(rec.n == beforeRocker + 4 && rec.e[beforeRocker + 2].keycode == aa::AAK_MEDIA_PREVIOUS);
         kk.setTrackKeys(nullptr, nullptr);
+        // With the track keys, the log tells what the wheel sends: the rocker's statuses, an error to a read, its
+        // other functions (not volume, not phone), and why a key was held back; each capped per run.
+        {
+            Rec wr;
+            memset(&wr, 0, sizeof(wr));
+            evo::EvoKnob kw;
+            kw.attachForTest(evo::INPUT_FORWARD, &Rec::ev, &wr);
+            kw.setOwned(true);
+            char path[] = "/tmp/entry-evo-wheel-XXXXXX";
+            const int fd = mkstemp(path);
+            CHECK(fd >= 0);
+            fflush(stdout);
+            const int console = dup(STDOUT_FILENO);
+            CHECK(console >= 0 && dup2(fd, STDOUT_FILENO) >= 0);
+            evo::VmostMsgView wv = sv;
+            uint8_t err[1] = {0x03}, other[5] = {1, 2, 3, 4, 5};
+            sv.data = st[2];
+            kw.onMessage(sv);  // track keys off: nothing logged
+            kw.setTrackKeys(&musicPlays, nullptr);
+            g_musicPlays = false;
+            kw.onMessage(sv);
+            sv.data = st[0];
+            kw.onMessage(sv);
+            wv.op = 0xF;
+            wv.data = err;
+            kw.onMessage(wv);
+            wv.op = 0xC;
+            wv.fkt = 0x514;
+            wv.len = 5;
+            wv.data = other;
+            kw.onMessage(wv);
+            wv.fkt = 0x401;
+            wv.len = 1;
+            kw.onMessage(wv);  // volume: not an other function
+            wv.fkt = 0x511;
+            wv.inst = 0x0C;
+            kw.onMessage(wv);  // centre console: not the wheel
+            // The centre console's skip buttons 15.0C.C07: their statuses and an error, capped at 12; nothing else
+            // of the centre console.
+            wv.fkt = 0xC07;
+            wv.data = st[2];
+            kw.onMessage(wv);
+            wv.op = 0xF;
+            wv.data = err;
+            kw.onMessage(wv);
+            wv.op = 0xC;
+            for (int i = 0; i < 20; ++i) {
+                wv.data = st[i % 2];
+                kw.onMessage(wv);
+            }
+            wv.fkt = 0xC05;
+            kw.onMessage(wv);
+            for (int i = 0; i < 40; ++i) {
+                sv.data = st[i % 2 ? 0 : 2];
+                kw.onMessage(sv);
+            }
+            fflush(stdout);
+            dup2(console, STDOUT_FILENO);
+            close(console);
+            std::string all;
+            char buf[512];
+            ssize_t got;
+            lseek(fd, 0, SEEK_SET);
+            while ((got = read(fd, buf, sizeof(buf))) > 0) {
+                all.append(buf, static_cast<size_t>(got));
+            }
+            close(fd);
+            unlink(path);
+            size_t statuses = 0, unsent = 0;
+            for (size_t at = 0; (at = all.find("track rocker: status", at)) != std::string::npos; ++at) {
+                ++statuses;
+            }
+            for (size_t at = 0; (at = all.find("not sent, the phone's music", at)) != std::string::npos; ++at) {
+                ++unsent;
+            }
+            CHECK(all.find("track rocker: status 2 (up), op 0xc") != std::string::npos);
+            CHECK(all.find("track rocker: status 0 (released), op 0xc") != std::string::npos);
+            CHECK(all.find("track rocker: WHEEL_NEXT not sent, the phone's music is not on the car's sound route") !=
+                  std::string::npos);
+            CHECK(all.find("steering wheel 15.02 function 0x511: error 0x03 from the car") != std::string::npos);
+            CHECK(all.find("steering wheel 15.02 function 0x514: op 0xc, 5 byte(s): 01 02 03 04\n") !=
+                  std::string::npos);
+            CHECK(all.find("function 0x401") == std::string::npos && all.find("-> AA") == std::string::npos);
+            CHECK(statuses == 16 && unsent == 16 && wr.n == 0);
+            CHECK(countOf(all, "centre console skip buttons 15.0c function 0xc07: status 2 (right), op 0xc\n") == 1);
+            CHECK(countOf(all, "centre console skip buttons 15.0c function 0xc07: error 3 (-), op 0xf\n") == 1);
+            CHECK(countOf(all, "centre console skip buttons") == 12 && all.find("0xc05") == std::string::npos);
+            kw.setTrackKeys(nullptr, nullptr);
+            g_musicPlays = true;
+            puts(
+                "PASS steering wheel log with the track keys: rocker statuses, errors, other functions, keys held "
+                "back, capped");
+        }
+        // The steering wheel's voice key ("voice" from the app's hook): the phone's Assistant, a
+        // press and a release of SEARCH, while the input goes to Android Auto and no call runs.
+        {
+            Rec vr;
+            memset(&vr, 0, sizeof(vr));
+            evo::EvoKnob kv;
+            kv.attachForTest(evo::INPUT_FORWARD, &Rec::ev, &vr);
+            kv.voiceKey();
+            CHECK(vr.n == 2 && vr.e[0].keycode == aa::AAK_SEARCH && vr.e[0].down == 1 &&
+                  vr.e[1].keycode == aa::AAK_SEARCH && vr.e[1].down == 0);
+            kv.setPhoneToIdrive(true);  // a call: the phone's keys are iDrive's
+            kv.voiceKey();
+            CHECK(vr.n == 2);
+            kv.setPhoneToIdrive(false);
+            kv.attachForTest(evo::INPUT_OBSERVE, &Rec::ev, &vr);  // input not forwarded
+            kv.voiceKey();
+            CHECK(vr.n == 2);
+        }
+        // iDrive's own skip decision ("skip next|prev" from the app's hook): on the rocker's terms, and
+        // through the gate both share: the same press never sent twice, the rocker silent once iDrive's has sent one.
+        {
+            Rec ir;
+            memset(&ir, 0, sizeof(ir));
+            evo::EvoKnob ki;
+            ki.attachForTest(evo::INPUT_FORWARD, &Rec::ev, &ir);
+            ki.setOwned(true);
+            char path[] = "/tmp/entry-evo-idrive-skip-XXXXXX";
+            const int fd = mkstemp(path);
+            CHECK(fd >= 0);
+            fflush(stdout);
+            const int console = dup(STDOUT_FILENO);
+            CHECK(console >= 0 && dup2(fd, STDOUT_FILENO) >= 0);
+            ki.idriveSkip(true);  // the track keys off (sound through Android Auto unticked): nothing
+            ki.setTrackKeys(&musicPlays, nullptr);
+            g_musicPlays = false;
+            ki.idriveSkip(true);  // the phone's music not on the car's route: nothing
+            CHECK(ir.n == 0);
+            g_musicPlays = true;
+            sv.data = st[0];
+            ki.onMessage(sv);  // the rocker's first status: the read
+            // The rocker first, then iDrive's decision for the same press: one key.
+            sv.data = st[2];
+            ki.onMessage(sv);
+            sv.data = st[0];
+            ki.onMessage(sv);
+            CHECK(ir.n == 2 && ir.e[0].keycode == aa::AAK_MEDIA_NEXT);
+            ki.idriveSkip(true);
+            CHECK(ir.n == 2);
+            // iDrive's decision for another key: a press and a release; from then on the rocker sends nothing.
+            ki.idriveSkip(false);
+            CHECK(ir.n == 4 && ir.e[2].keycode == aa::AAK_MEDIA_PREVIOUS && ir.e[2].down == 1 &&
+                  ir.e[3].keycode == aa::AAK_MEDIA_PREVIOUS && ir.e[3].down == 0);
+            for (int i = 0; i < 2; ++i) {
+                sv.data = st[i ? 2 : 1];
+                ki.onMessage(sv);
+                sv.data = st[0];
+                ki.onMessage(sv);
+            }
+            CHECK(ir.n == 4);
+            ki.idriveSkip(true);  // iDrive's own presses: each sent
+            CHECK(ir.n == 6 && ir.e[4].keycode == aa::AAK_MEDIA_NEXT && ir.e[5].down == 0);
+            ki.attachForTest(evo::INPUT_OBSERVE, &Rec::ev, &ir);
+            ki.idriveSkip(true);
+            CHECK(ir.n == 6);
+            ki.setTrackKeys(nullptr, nullptr);
+            fflush(stdout);
+            dup2(console, STDOUT_FILENO);
+            close(console);
+            std::string all;
+            char buf[512];
+            ssize_t got;
+            lseek(fd, 0, SEEK_SET);
+            while ((got = read(fd, buf, sizeof(buf))) > 0) {
+                all.append(buf, static_cast<size_t>(got));
+            }
+            close(fd);
+            unlink(path);
+            CHECK(countOf(all, "iDrive's skip: IDRIVE_NEXT not sent, sound through Android Auto is off\n") == 1);
+            CHECK(countOf(all,
+                          "iDrive's skip: IDRIVE_NEXT not sent, the phone's music is not on the car's sound "
+                          "route\n") == 1);
+            CHECK(countOf(all, "iDrive's skip: IDRIVE_NEXT not sent, the track rocker sent it ") == 1);
+            CHECK(countOf(all, "iDrive's skip: IDRIVE_NEXT not sent, input not forwarded to Android Auto\n") == 1);
+            CHECK(countOf(all, "-> AA IDRIVE_PREVIOUS code=") == 1 && countOf(all, "-> AA IDRIVE_NEXT code=") == 1);
+            CHECK(countOf(all, "(iDrive's own skip decision)\n") == 2);
+            CHECK(countOf(all, "-> AA WHEEL_NEXT code=") == 1 && countOf(all, "-> AA WHEEL_PREVIOUS") == 0);
+            CHECK(countOf(all,
+                          "track rocker: WHEEL_PREVIOUS not sent, nor any rocker key from now on: iDrive's own "
+                          "skip decision reaches the phone (this run)\n") == 1);
+            CHECK(countOf(all, "nor any rocker key") == 1);
+            puts(
+                "PASS iDrive's own skip decision: on the rocker's terms, one key per press with the rocker, the rocker "
+                "silent after it");
+        }
     }
     // The track rocker as iDrive's skip service reads it: the key at the release, the way it was pushed; nothing after
     // a long push (iDrive seeks), after "no information", for a repeated status, or for the first status (a read).
@@ -991,6 +1186,18 @@ int main(int argc, char** argv) {
         CHECK(r.status(0, 11100) == 0 && r.status(-1, 11200) == 0);
         CHECK(r.status(2, 0xFFFFFF00u) == 0 && r.status(0, 0x10) == aa::AAK_MEDIA_NEXT);  // the clock wraps
         puts("PASS track rocker: next or previous at the release, nothing held 1 s, after no information or a repeat");
+        // Its last release, short or long, for the log of CarPlay's answers; none before the first push.
+        evo::TrackRocker q;
+        uint32_t at = 7;
+        CHECK(!q.lastRelease(&at) && at == 7);
+        CHECK(q.status(0, 50) == 0 && !q.lastRelease(&at));
+        CHECK(q.status(1, 100) == 0 && !q.lastRelease(&at));
+        CHECK(q.status(0, 300) == aa::AAK_MEDIA_PREVIOUS && q.lastRelease(&at) && at == 300);
+        CHECK(q.status(2, 1000) == 0 && q.status(0, 3000) == 0 && q.lastRelease(&at) && at == 3000);  // held long
+        CHECK(q.status(2, 4000) == 0 && q.status(3, 4100) == 0 && q.status(0, 4200) == 0 && q.lastRelease(&at) &&
+              at == 3000);  // a push cancelled by "no information": not a release
+        CHECK(q.lastRelease(nullptr));
+        puts("PASS track rocker: its last release kept, short or long, not after no information");
     }
     // Volume level, AudioMaster 20.00.C08 Status [PosX, PosY, value, min, max], and the Get that opens the filter.
     {

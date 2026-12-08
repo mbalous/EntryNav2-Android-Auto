@@ -163,7 +163,7 @@ aa::CarBrand readCarBrand() {
 }
 
 // The driver's side the iDrive app read in the car's coding (driver_side.hpp). Without the file (an older app, or a
-// coding that says nothing sure), left; the vehicle file's "side=" wins either way.
+// coding that says nothing sure), left.
 aa::DriverPosition readCodedDriverSide() {
     bool right = false;
     FILE* f = fopen(evo::contract::kDriverSideFile, "re");
@@ -175,13 +175,12 @@ aa::DriverPosition readCodedDriverSide() {
     if (read) {
         ELOG("Main", "driver side coded in the car: %s", aa::driverSideName(right));
     } else {
-        ELOG("Main", "driver side not read from %s: left, unless the vehicle file says otherwise",
-             evo::contract::kDriverSideFile);
+        ELOG("Main", "driver side not read from %s: left", evo::contract::kDriverSideFile);
     }
     return right ? aa::DriverPosition::kRight : aa::DriverPosition::kLeft;
 }
 // The series the iDrive app read in the car's coding (car_series.hpp), into out (6 bytes). Without the file (an older
-// app, or a coding that says nothing sure), empty: the vehicle file's model, or "iDrive".
+// app, or a coding that says nothing sure), empty: "iDrive".
 void readCarSeries(char* out) {
     out[0] = 0;
     FILE* f = fopen(evo::contract::kSeriesFile, "re");
@@ -191,9 +190,9 @@ void readCarSeries(char* out) {
         fclose(f);
     }
     if (read) {
-        ELOG("Main", "series coded in the car: %s (told to the phone unless the vehicle file gives a model)", out);
+        ELOG("Main", "series coded in the car: %s (told to the phone as its model)", out);
     } else {
-        ELOG("Main", "series not read from %s: the vehicle file's model, or iDrive", evo::contract::kSeriesFile);
+        ELOG("Main", "series not read from %s: the phone is told iDrive", evo::contract::kSeriesFile);
     }
 }
 }  // namespace
@@ -344,8 +343,7 @@ int main(int argc, char** argv) {
     app.session.setCodedModel(series[0] ? series : nullptr);
     app.usbPort = usbPort ? usbPort : "";
     app.session.setTouchForwarding(input == evo::INPUT_FORWARD);
-    app.session.setVehicleFile(evo::contract::kVehicle);  // the car's model, year, side, fuel; written at installation
-    app.session.setCarFuel(evo::CarVehicle::fuelQuery, &app.vehicle);  // its engine type, unless the file says fuel=
+    app.session.setCarFuel(evo::CarVehicle::fuelQuery, &app.vehicle);  // its engine type
     app.session.setSoftwareVersion(ENTRY_AAD_VERSION);                 // the file VERSION, given by the Makefile
     // Declared after app: destroyed (and joined) before the session their callbacks post to.
     evo::EvoTouch touch;
@@ -379,14 +377,10 @@ int main(int argc, char** argv) {
     app.session.setCodecConfigCallback(evo::ServiceApp::codec, &app);
     app.session.setVideoFocusCallback(evo::ServiceApp::videoFocus, &app);
     app.session.setMicRequestCallback(evo::ServiceApp::micRequest, &app);
-    // The Assistant's microphone processed by the car (experimental, set by hand): asked of micin on the controller
-    // reader's connection, so only with that reader. Without the file, mic1 as always.
-    const bool carMic = input != evo::INPUT_OFF && access(evo::contract::kAssistantCarMic, F_OK) == 0;
-    if (carMic) {
-        app.mic.useCar(&app.carMic);
-    }
     app.mic.start(evo::ServiceApp::micData, &app);  // optional: without it the Assistant just hears nothing
     app.session.setNavStatusCallback(evo::ServiceApp::navStatus, &app);
+    app.session.setMediaMetadataCallback(evo::ServiceApp::mediaMetadata, &app);
+    app.session.setCarGuidanceStop(evo::ServiceApp::bmwGuidanceStop, &app);  // the phone's guidance stops the BMW's
     if (phoneAudio) {
         // Each session asks whether the car takes the phone's sound; without the box, never: Bluetooth, as always.
         app.session.setAudioPath(evo::CarAudio::pathQuery, evo::CarAudio::onAudio, &app.carAudio,
@@ -398,7 +392,9 @@ int main(int argc, char** argv) {
     app.kombi.attachMost(&app.kombiMost);  // F-series: the cluster's MOST fields, through the controller reader
     app.kombiOffers.open();                // the KOMBI's port as it announces it; unreadable: the G20's 30502
     app.kombi.attachOffers(&app.kombiOffers);
-    app.kombi.start(evo::kombi::probeBmwGuidance);  // HUD/cluster arrows; the BMW navigation always wins
+    // HUD/cluster arrows; the BMW navigation wins over them, and its guidance stops for the phone's
+    // (bmw-guidance-keep).
+    app.kombi.start(evo::kombi::probeBmwGuidance, evo::kombi::stopBmwGuidance);
     evo::CarGpsReader carGps;
     evo::CarGpsFeed gpsFeed;
     gpsFeed.keepLogs(logsKept);  // the wheel speed's changes, one line each
@@ -494,17 +490,19 @@ int main(int argc, char** argv) {
         if (phoneAudio && app.carAudio.start(evo::ServiceApp::audioLoss, &app)) {
             knob.addPeer(&app.carAudio);  // the car's routes for the phone's sound, asked on the same connection
             knob.setTrackKeys(evo::CarAudio::musicOnRoute, &app.carAudio);  // the wheel's tracks, while it plays
-            // CarPlay's routes for the processed microphone: the box's table, which knows its own routes.
-            app.carMic.useRoutesOf(evo::CarAudio::carPlayRoutes, &app.carAudio);
+            // What CARPLAY tells iDrive while the music is on its route: which way iDrive skips, and its answers.
+            app.carPlaySource.setMusicQuery(evo::CarAudio::musicOnRoute, &app.carAudio);
+            app.carPlaySource.setRockerRelease(evo::EvoKnob::rockerRelease, &knob);
+            // The phone's track details on iDrive's CarPlay source: the cluster's list and the head-up display.
+            app.carPlaySource.showTrackDetails(true);
+            knob.addPeer(&app.carPlaySource);
         }
-        if (carMic) {
-            app.carMic.keepLogs(logsKept);  // the maintenance profile: the exchange with micin step by step
-            knob.addPeer(&app.carMic);      // micin's scenario, asked on the same connection
-        }
-        // The car's engine type for the phone, and its wheel speed where the car's position goes to the phone.
+        // The car's engine type, gear, parking brake, odometer, outside temperature and tank for the phone, and its
+        // wheel speed where the car's position goes to the phone.
         static_assert(evo::EvoKnob::kMaxPeers >= 4,
-                      "the cluster's fields, the sound's routes, micin and the vehicle block");
+                      "the cluster's fields, the sound's routes, CarPlay's source and the vehicle block");
         app.vehicle.readWheelSpeed(evo::carGpsPresent());
+        app.vehicle.keepLogs(logsKept);  // the maintenance profile: a line at each change of a reading
         knob.addPeer(&app.vehicle);
         if (!knob.start(input, evo::ServiceApp::knobEvent, &app)) {
             ELOG("Main", "controller unavailable for this run");
@@ -527,6 +525,7 @@ int main(int argc, char** argv) {
             break;
         }
         app.session.postCarLocation(gpsFeed.next(carGps, app.vehicle.wheelSpeed()));
+        app.session.postCarReadings(app.vehicle.readings());  // nothing known without the controller reader
         const evo::ServiceApp::Turn turn = app.turn(service);
         failed = turn.failed;
         // Inputs reach the phone only while its picture covers the screen; otherwise they stay with iDrive.
@@ -538,10 +537,14 @@ int main(int argc, char** argv) {
             app.session.postVideoFocus(turn.focusMsg == 1);
         }
         // One guidance at a time, as iDrive keeps it with CarPlay: while the BMW navigation guides (the arrows' watch),
-        // the phone's navigation focus is the car's and iDrive's map key stays with iDrive.
+        // the phone's navigation focus is the car's and iDrive's map key stays with iDrive. A BMW guidance stopped for
+        // the phone's ends there too: the key goes back to the phone, as iDrive's goes back to CarPlay's maps.
         const bool bmwGuides = app.kombi.bmwGuiding();
         knob.setMapToIdrive(bmwGuides);
         app.session.postCarGuidance(bmwGuides);
+        if (app.kombi.takeBmwKept()) {
+            app.session.postCarKeptGuidance();
+        }
         app.wifiLink.turn(evo::monoMs(), turn.active);
         if (logsKept) {
             // Wireless or USB: how long the phone went without sending anything. It pings and reports its media

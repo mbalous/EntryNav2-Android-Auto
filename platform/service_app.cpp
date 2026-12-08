@@ -354,7 +354,8 @@ void ServiceApp::mediaKey(unsigned state, void* user) {
     pthread_mutex_unlock(&a->mu);
 }
 
-// Commands from the iDrive app (service mode): show, hide, await, drivemode, popup, gear, pdc, call, daynight, quit.
+// Commands from the iDrive app (service mode): show, hide, await, drivemode, popup, gear, pdc, call, daynight, skip,
+// quit.
 void ServiceApp::command(const ControlCommand& c, void* user) {
     ServiceApp* a = static_cast<ServiceApp*>(user);
     pthread_mutex_lock(&a->mu);
@@ -423,10 +424,16 @@ void ServiceApp::command(const ControlCommand& c, void* user) {
     }
     pthread_mutex_unlock(&a->mu);
     if (c.verb == "call") {
-        a->carMic.callChanged(c.arg != 0);  // outside mu: CarMic takes its own lock only
+        a->carAudio.callChanged(c.arg != 0);  // outside mu: CarAudio takes its own lock only; no speech route in a call
     }
     if (c.verb == "daynight") {
         a->applyDayNight(c.arg, "iDrive app");
+    }
+    if (c.verb == "skip" && a->knob) {  // outside mu: the knob's gate has its own lock
+        a->knob->idriveSkip(c.arg == kSkipNext);
+    }
+    if (c.verb == "voice" && a->knob) {  // likewise
+        a->knob->voiceKey();
     }
     if (c.verb == "quit") {
         *a->quit_ = 1;
@@ -465,7 +472,9 @@ void ServiceApp::videoFocus(bool projected, uint32_t reason, void* user) {
 
 // Phone opened/closed the car mic (Assistant). Session thread: non-blocking.
 void ServiceApp::micRequest(bool open, void* user) {
-    static_cast<ServiceApp*>(user)->mic.request(open);
+    ServiceApp* a = static_cast<ServiceApp*>(user);
+    a->mic.request(open);
+    a->carAudio.microphone(open);  // its voice for the speech route: only a session with the box's sinks uses it
     ELOG("ServiceApp", "phone: microphone %s", open ? "open" : "closed");
 }
 
@@ -480,15 +489,26 @@ void ServiceApp::navStatus(uint16_t msgId, const uint8_t* body, size_t len, void
     evo::kombi::MostHud::onNavStatus(msgId, body, len, &a->kombiMost);  // F-series cluster over MOST
 }
 
+// The phone starts guiding while the BMW navigation guides (session thread, never blocks): the BMW guidance is stopped
+// for it by the arrows' watch, as iDrive stops it for CarPlay, unless the bmw-guidance-keep file is there.
+bool ServiceApp::bmwGuidanceStop(void* user) {
+    return static_cast<ServiceApp*>(user)->kombi.stopBmwGuidance();
+}
+
 void ServiceApp::audioLoss(void* user) {
     static_cast<ServiceApp*>(user)->session.postAudioLoss();
+}
+
+void ServiceApp::mediaMetadata(const aa::MediaMetadata& m, void* user) {
+    static_cast<ServiceApp*>(user)->carPlaySource.setTrack(m);  // shown while the music is on the route
 }
 
 void ServiceApp::ended(void* user) {
     ServiceApp* a = static_cast<ServiceApp*>(user);
     // No stop()/join here: this callback runs on the AA session thread.
     a->mic.request(false);
-    a->carAudio.sessionEnded();  // what the car gave the phone's sound is given back
+    a->carAudio.sessionEnded();       // what the car gave the phone's sound is given back
+    a->carPlaySource.sessionEnded();  // CARPLAY's own track details back, if ours were shown
     a->kombi.onSessionEnded();
     a->kombiMost.onSessionEnded();
     const bool goodbye = a->session.phoneSaidGoodbye();

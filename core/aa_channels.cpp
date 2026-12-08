@@ -203,8 +203,8 @@ void AASession::onDiscovery() {
     FuelType carFuel = FuelType::kUnleaded;
     const bool fuelKnown = carFuel_.fn && carFuel_.fn(&carFuel, carFuel_.user);
     const Message response = message::discoveryResponse(
-        buildCarServiceDiscovery(kDhuSdpProtobuf, kDhuSdpProtobufLen, vehicleFile_, softwareVersion_, display_,
-                                 carMake_, codedSide_, codedModel_, audioOverAa_, fuelKnown ? &carFuel : nullptr));
+        buildCarServiceDiscovery(kDhuSdpProtobuf, kDhuSdpProtobufLen, softwareVersion_, display_, carMake_, codedSide_,
+                                 codedModel_, audioOverAa_, fuelKnown ? &carFuel : nullptr, inbox_.carSensorsGiven()));
     if (sendSealed(channel::kControl, response)) {
         printf("[AASession] >>> Sent ServiceDiscoveryResponse (%u bytes)\n", static_cast<unsigned>(response.size()));
     }
@@ -222,13 +222,21 @@ void AASession::onAudioFocus(const Message& message) {
 
 // Maps asks when guidance starts and ends; without an answer it never gets it. Granted PROJECTED, whatever it asks:
 // this head unit runs no guidance of its own. NATIVE only while the car's own navigation guides (postCarGuidance): one
-// guidance at a time, as iDrive keeps it with CarPlay.
+// guidance at a time, as iDrive keeps it with CarPlay; unless the car stops its guidance for the phone's, which the
+// phone's PROJECTED starts (setCarGuidanceStop).
 void AASession::onNavigationFocus(const Message& message) {
     const uint32_t asked = bodyField(message, 1);
-    const bool projected = !inbox_.carGuides();
+    if (asked == focus::kNavigationProjected || asked == focus::kNavigationNative) {
+        onPhoneGuidance(asked == focus::kNavigationProjected);
+    }
+    const bool carGuides = inbox_.carGuides();
+    const bool projected = !carGuides || carYields_;
     const bool sent = sendNavigationFocus(projected);
     printf("[AASession] >>> NavigationFocusRequest (type=%d) -> NavigationFocusResponse(%s) %s\n",
-           signedOrMinusOne(asked), projected ? "PROJECTED" : "NATIVE, the car's navigation guides",
+           signedOrMinusOne(asked),
+           !carGuides  ? "PROJECTED"
+           : projected ? "PROJECTED, the car's navigation stops guiding for the phone's"
+                       : "NATIVE, the car's navigation guides",
            sent ? "sent" : "SEND FAILED");
 }
 
@@ -268,6 +276,9 @@ void AASession::onSensorStart(uint8_t channel, const Message& message) {
         const uint32_t periodMs = bodyField(message, 2);
         inbox_.startLocation(periodMs == kNoField ? sensor::kDefaultPeriodMs : periodMs);
         printf("[AASession] location: the phone subscribed to the car's position\n");
+    }
+    if (inbox_.startCarSensor(type)) {
+        printf("[AASession] %s: the phone subscribed to the car's reading\n", carSensorName(type));
     }
     if (type != kNoField) {
         sendSensorEvent(type);
@@ -440,21 +451,54 @@ void AASession::onMicrophoneOpen(uint8_t channel, const Message& message) {
 
 // ---- status channels ----------------------------------------------------------------------------------------------
 
-// Guidance state, next turn, distance...: nothing is answered, all goes to the callback (the cluster arrows).
+// Guidance state, next turn, distance...: nothing is answered, all goes to the callback (the cluster arrows). The
+// guidance state also starts or ends the phone's guidance: a start that stops the car's own gives a phone told NATIVE
+// its focus back, unrequested.
 void AASession::onNavigationStatus(uint16_t id, const Message& message) {
+    const uint32_t state = id == msg::kGuidanceState ? bodyField(message, 1) : kNoField;
     if ((navigationLogged_++ % kNavigationLogEvery) == 0 || id == msg::kGuidanceState) {
         printf("[AASession] nav status ch10: msg 0x%04X (%u bytes)%s\n", id, static_cast<unsigned>(message.size()),
                id != msg::kGuidanceState    ? ""
-               : bodyField(message, 1) == 1 ? " guidance ACTIVE"
+               : state == guidance::kActive ? " guidance ACTIVE"
                                             : " guidance inactive");
+    }
+    if ((state == guidance::kActive || state == guidance::kInactive) && onPhoneGuidance(state == guidance::kActive) &&
+        navigationFocus_ == focus::kNavigationNative) {
+        const bool sent = sendNavigationFocus(true);
+        printf("[AASession] the phone guides, the car's navigation stops guiding for it: navigation focus %s\n",
+               sent ? "PROJECTED, told to the phone unrequested" : "PROJECTED, SEND FAILED");
     }
     if (navigation_.fn) {
         navigation_.fn(id, bodyOf(message), bodySize(message), navigation_.user);
     }
 }
 
-// Playback state every second, track metadata and album art: only changes of state are logged.
+// Playback state every second, track metadata and album art: only changes of state are logged. The track details go
+// to their callback when they change (from none at the start of each session); their text is never logged.
 void AASession::onPlaybackStatus(uint16_t id, const Message& message) {
+    if (id == msg::kPlaybackMetadata) {
+        MediaMetadata m;
+        if (!decodeMediaMetadata(bodyOf(message), bodySize(message), m)) {
+            if (!metadataRefused_) {
+                metadataRefused_ = true;
+                printf("[AASession] media status ch12: track details (msg 0x8003, %u bytes) not read\n",
+                       static_cast<unsigned>(bodySize(message)));
+            }
+            return;
+        }
+        if (!metadataRead_) {
+            metadataRead_ = true;
+            printf("[AASession] media status ch12: track details (msg 0x8003) read\n");
+        }
+        if (m == metadata_) {
+            return;
+        }
+        metadata_ = m;
+        if (metadataCb_.fn) {
+            metadataCb_.fn(m, metadataCb_.user);
+        }
+        return;
+    }
     if (id != msg::kPlaybackState) {
         return;
     }

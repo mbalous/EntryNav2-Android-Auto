@@ -20,9 +20,9 @@
 // (aa::CcsProtocol, evo_ccs.hpp); a car that answers on CCS35up is sent nothing more.
 //
 // The connection is lent to other users (VmostPeer), in the order added: the F-series cluster's guidance fields
-// (kombi_most.hpp), with sound through Android Auto the car's audio routes (car_audio.hpp), the car's wheel speed and
-// engine type (car_vehicle.hpp), and with the Assistant's processed microphone micin's scenario (car_mic.hpp). Their
-// messages go to them, they tick on this thread, and they say when they have a call to send, so the wait may be
+// (kombi_most.hpp), with sound through Android Auto the car's audio routes (car_audio.hpp) and CarPlay's source
+// (carplay_source.hpp), and the car's wheel speed, engine type and readings for the phone's sensors (car_vehicle.hpp).
+// Their messages go to them, they tick on this thread, and they say when they have a call to send, so the wait may be
 // shorter.
 #ifndef ENTRY_AAD_PLATFORM_EVO_KNOB_HPP
 #define ENTRY_AAD_PLATFORM_EVO_KNOB_HPP
@@ -35,6 +35,7 @@
 
 #include "evo_ccs.hpp"
 #include "input_mode.hpp"
+#include "track_key_gate.hpp"
 #include "vmost_client.hpp"
 #include "volume_state.hpp"
 
@@ -64,9 +65,18 @@ int decodeTelephoneButton(const VmostMsgView& m);
 
 // Steering wheel track rocker, ControlElementsMFL 0x15.02 fkt 0x511 SearchSwitch1. Status = one byte read in 0..3
 // (libhmil6services CPxyControlElementsMFL::CSearchSwitch1::onIncomingMessage): 0 released, 1 down, 2 up, 3 no
-// information. Returns that value, or -1 for anything else.
+// information. Returns that value, or -1 for anything else: iDrive's own read takes 0..3 only (readSvcUByte with a
+// maximum of 3), so a byte above 3 skips nothing in iDrive either.
 const uint16_t kMflSearchFkt = 0x511;
 int decodeSearchSwitch(const VmostMsgView& m);
+
+// The other inputs iDrive's skip service and its steering wheel controller read (HmiMain3D CEntSkipService::init,
+// CHmiControlElementsMFLController::init), read once with the track keys only, so that a car whose track buttons are
+// not 0x511 shows what they are: on the wheel 0x512 PTTButton1, 0x513 SpecialFunctionButton, 0xC30 RotarySteps and
+// 0xC31 RotaryPress (its thumbwheel); on the centre console 0x15.0C 0xC07 PushButtonSkip, one byte 0..3 as the rocker
+// (CPxyCECenterStack::CPushButtonSkip::onIncomingMessage, same maximum of 3), 1 and 2 its two buttons.
+const uint16_t kMflOtherFkts[] = {0x512, 0x513, 0xC30, 0xC31};
+const uint16_t kSkipButtonFkt = 0xC07;
 
 // The track rocker as iDrive's skip service reads it (HmiMain3D CEntSkipService::onSearchSwitch1): the track changes
 // when the rocker comes back to 0, the way it was pushed (down: the previous track, up: the next); held kLongPressMs,
@@ -76,7 +86,7 @@ class TrackRocker {
 public:
     static const uint32_t kLongPressMs = 1000;  // iDrive's own long-press timer
 
-    TrackRocker() : last_(0), since_(0) {}
+    TrackRocker() : last_(0), since_(0), releasedAt_(0), released_(false) {}
     // A status of the rocker (decodeSearchSwitch): the key for the phone, 0 for none.
     uint32_t status(int state, uint32_t nowMs) {
         if (state < 0 || state == last_) {
@@ -88,15 +98,28 @@ public:
             since_ = nowMs;
             return 0;
         }
-        if (state == 0 && (pushed == 1 || pushed == 2) && nowMs - since_ < kLongPressMs) {
-            return pushed == 2 ? aa::AAK_MEDIA_NEXT : aa::AAK_MEDIA_PREVIOUS;
+        if (state == 0 && (pushed == 1 || pushed == 2)) {
+            releasedAt_ = nowMs;
+            released_ = true;
+            if (nowMs - since_ < kLongPressMs) {
+                return pushed == 2 ? aa::AAK_MEDIA_NEXT : aa::AAK_MEDIA_PREVIOUS;
+            }
         }
         return 0;
     }
+    // When the rocker last came back from a push, short or long: false before the first.
+    bool lastRelease(uint32_t* atMs) const {
+        if (released_ && atMs) {
+            *atMs = releasedAt_;
+        }
+        return released_;
+    }
 
 private:
-    int last_;        // the last status, 0 at first
-    uint32_t since_;  // when the rocker was pushed
+    int last_;             // the last status, 0 at first
+    uint32_t since_;       // when the rocker was pushed
+    uint32_t releasedAt_;  // when it last came back from a push
+    bool released_;
 };
 
 // Volume buttons, as HmiMain3D's CDevVolumeControl reads them (libhmil6services):
@@ -165,6 +188,18 @@ public:
         trackQuery_ = playing;
         trackUser_ = user;
     }
+    // When the wheel's track rocker last came back from a push (TrackRocker::lastRelease), for a peer's log: false
+    // before the first. The knob thread only, as the peers' calls are. self: the EvoKnob.
+    static bool rockerRelease(void* self, uint32_t* atMs);
+    // iDrive's own skip decision ("skip next|prev" from the iDrive app's hook), on the control thread:
+    // the next or previous track for the phone on the rocker's terms (input forwarded, the track keys on, the music on
+    // the car's route), through the gate both share (track_key_gate.hpp): the same press is never sent twice, and the
+    // rocker sends nothing more once this has sent a key.
+    void idriveSkip(bool next);
+    // The steering wheel's voice key pressed with Android Auto on screen (the app's hook, "voice"), on the
+    // control thread: the phone's Assistant, as a press and a release of its key SEARCH, while the input goes to
+    // Android Auto and no call runs (the phone's keys are iDrive's then). One line each, capped.
+    void voiceKey();
     // Raw MEDIA state even while Android Auto is hidden; 7 cancels a gesture after another input.
     using MediaCallback = void (*)(unsigned, void*);
     void setMediaCallback(MediaCallback cb, void* user) {
@@ -255,6 +290,19 @@ private:
     TrackKeysQuery trackQuery_;
     void* trackUser_;
     TrackRocker rocker_;  // knob thread only
+    // With the track keys only, capped per run: the rocker's statuses, the wheel's errors, its other functions, the
+    // keys held back and the centre console's skip buttons. Knob thread only.
+    unsigned rockerStatuses_, wheelErrors_, wheelOthers_, rockerUnsent_, skipButtons_;
+    bool rockerMuteLogged_;  // knob thread only
+    // The track keys' two sources (the rocker on this thread, iDrive's decision on the control thread): the gate,
+    // and the keys sent to the phone, under gateMu_; mode_, cb_ and user_ set under it too.
+    pthread_mutex_t gateMu_;
+    TrackKeyGate gate_;
+    unsigned idriveSent_, idriveUnsent_;  // the control thread's lines, capped per run
+    unsigned voiceLogs_;                  // likewise, for the voice key
+    void logWheel(const VmostMsgView& m);
+    // The other skip inputs' reads (kMflOtherFkts, kSkipButtonFkt), with the track keys only: one line.
+    void readOtherSkipInputs();
     uint8_t pushPrev_[8];
     unsigned volumeSteps_;
     aa::CcsDecoder decoder_;
