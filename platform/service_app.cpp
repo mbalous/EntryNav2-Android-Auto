@@ -534,6 +534,10 @@ void ServiceApp::usbPhoneReady(int fd, unsigned openingMinor) {
     startProjection(fd, true, openingMinor);
 }
 
+bool ServiceApp::usbSessionReachedDiscovery() {
+    return session.reachedDiscovery();
+}
+
 UsbHost::End ServiceApp::usbSessionEnd() {
     switch (session.endReason()) {
         case aa::AASession::End::Framing:

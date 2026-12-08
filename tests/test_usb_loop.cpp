@@ -30,7 +30,7 @@ evo::UsbDevice* openFake(unsigned bus, unsigned address) {
 }
 
 struct Host : evo::UsbHost {
-    std::atomic<bool> stop{false}, busy{false};
+    std::atomic<bool> stop{false}, busy{false}, discovered{false};
     std::atomic<int> fd{-1};
     std::atomic<unsigned> handed{0}, turns{0};
     std::atomic<unsigned> openingMinor{0};
@@ -45,11 +45,14 @@ struct Host : evo::UsbHost {
     void usbPhoneReady(int socket, unsigned minor) override {
         fd = socket;
         openingMinor = minor;
+        discovered = false;
         busy = true;
         ++handed;
     }
+    bool usbSessionReachedDiscovery() override { return discovered; }
     End usbSessionEnd() override { return result; }
-    void endSession(End cause) {
+    void endSession(End cause, bool reachedDiscovery = false) {
+        discovered = reachedDiscovery;
         result = cause;
         close(fd.exchange(-1));
         busy = false;
@@ -302,7 +305,7 @@ void resetOnlyOnce() {
     CHECK(phone.count(&fake::Phone::resets) == 1 && run.host.handed == 2);
 }
 
-void recoveryAfterInPlaceReset() {
+void recoveryAfterInPlaceReset(bool successfulRecovery) {
     fake::Bus bus;
     fake::Phone phone;
     phone.accessoryProduct = 0x2d00;
@@ -312,19 +315,45 @@ void recoveryAfterInPlaceReset() {
     phones = {&phone};
     phone.plug(bus, "1-1", true);
     Run run(bus);
-    run.waitHanded(1);
-    run.host.endSession(Host::End::Stale);
-    run.waitHanded(2);
-    run.host.endSession(Host::End::Stale);
-    CHECK(fake::within(2000, [&]() { return phone.count(&fake::Phone::started) == 1; }));
-    run.host.clockOffset += 2000;
-    CHECK(fake::within(2000, [&]() { return phone.count(&fake::Phone::resets) == 1; }));
-    run.waitTurns(3);
-    run.host.clockOffset += 2000;
-    run.waitHanded(3);
-    run.host.endSession(Host::End::Stale);
+    const unsigned episodes = successfulRecovery ? 2 : 1;
+    for (unsigned episode = 1; episode <= episodes; ++episode) {
+        run.waitHanded(3 * episode - 2);
+        run.host.endSession(Host::End::Stale);
+        run.waitHanded(3 * episode - 1);
+        run.host.endSession(Host::End::Stale);
+        CHECK(fake::within(2000, [&]() { return phone.count(&fake::Phone::started) == episode; }));
+        run.host.clockOffset += 2000;
+        CHECK(fake::within(2000, [&]() { return phone.count(&fake::Phone::resets) == episode; }));
+        run.waitTurns(3);
+        run.host.clockOffset += 2000;
+        run.waitHanded(3 * episode);
+        run.host.endSession(Host::End::Stale, episode < episodes);
+    }
     run.waitTurns(6);
-    CHECK(phone.count(&fake::Phone::resets) == 1 && phone.count(&fake::Phone::started) == 1 && run.host.handed == 3);
+    CHECK(phone.count(&fake::Phone::resets) == episodes && phone.count(&fake::Phone::started) == episodes &&
+          run.host.handed == 3 * episodes);
+}
+
+void successfulSessionsRenewRecovery() {
+    fake::Bus bus;
+    fake::Phone phone;
+    phones = {&phone};
+    phone.plug(bus, "1-1", true);
+    Run run(bus);
+    run.waitHanded(1);
+    run.host.endSession(Host::End::Lower16);
+    run.waitHanded(2);
+    for (unsigned handed = 2; handed < 5; ++handed) {
+        run.host.endSession(Host::End::Idle, true);
+        run.waitHanded(handed + 1);
+        CHECK(run.host.openingMinor == 6);
+    }
+    run.host.endSession(Host::End::Idle);
+    run.waitHanded(6);
+    run.host.endSession(Host::End::Idle);
+    run.waitTurns(6);
+    CHECK(run.host.handed == 6 && phone.count(&fake::Phone::resets) == 0 &&
+          phone.count(&fake::Phone::started) == 0);
 }
 
 void deniedRecoveryStart() {
@@ -419,7 +448,9 @@ int main() {
     neverSwitches();
     contradictoryHandoff();
     resetOnlyOnce();
-    recoveryAfterInPlaceReset();
+    recoveryAfterInPlaceReset(false);
+    recoveryAfterInPlaceReset(true);
+    successfulSessionsRenewRecovery();
     deniedRecoveryStart();
     recoveryExhausted(Host::End::Idle);
     recoveryExhausted(Host::End::Stale);

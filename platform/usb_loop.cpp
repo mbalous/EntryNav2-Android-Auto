@@ -243,6 +243,10 @@ private:
         const uint32_t elapsed = host_.nowMs() - bridgeSince_;
         ELOG("UsbLoop", "session ended after %u ms (GAL cause %d, transport cause %d)", elapsed, static_cast<int>(end),
              static_cast<int>(link));
+        if (host_.usbSessionReachedDiscovery()) {
+            failures_ = sessions_ = 0;
+            reswitched_ = reset_ = false;
+        }
         bridge_.reset();
         if (gone || link == UsbBridge::End::Permission || end == UsbHost::End::Stop) {
             park(target_, gone                                 ? "USB detached"
@@ -253,10 +257,6 @@ private:
             openingMinor_ = end == UsbHost::End::Lower16 ? 6 : 2;
             ELOG("UsbLoop", "reopening the same accessory to negotiate GAL 1.%u", openingMinor_);
         } else {
-            if (elapsed >= 30000 && end == UsbHost::End::Stale) {
-                begin(target_);
-                sessions_ = 1;
-            }
             stale_ = end == UsbHost::End::Stale;
         }
     }

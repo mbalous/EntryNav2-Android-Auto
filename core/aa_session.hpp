@@ -70,6 +70,8 @@ public:
     void stop();
     bool isActive() const { return running(); }
     bool projectionReady() const { return running() && discoveryReady_.load(); }
+    // Wired discovery succeeded in this session; retained after termination until the next start().
+    bool reachedDiscovery() const { return discoveryReady_.load(); }
     End endReason() const { return endReason_.load(); }
     // The longest time the phone sent nothing since the previous call, in milliseconds, and starts over. Any thread.
     // After 2 s of silence the head unit pings the phone, which answers at once: seconds here are a link that stalled.

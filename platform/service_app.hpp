@@ -107,6 +107,7 @@ public:
 
     // ---- UsbHost (stopRequested and projectionBusy are shared) ----
     void usbPhoneReady(int fd, unsigned openingMinor) override;
+    bool usbSessionReachedDiscovery() override;
     UsbHost::End usbSessionEnd() override;
 
     // ---- components, wired by main() ----

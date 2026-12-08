@@ -21,6 +21,7 @@ public:
     virtual bool projectionBusy() = 0;
     // Transport opened, not projection ready. The host owns the sequenced-packet socket.
     virtual void usbPhoneReady(int fd, unsigned openingMinor) = 0;
+    virtual bool usbSessionReachedDiscovery() = 0;
     virtual End usbSessionEnd() { return End::Unreported; }
 
 protected:

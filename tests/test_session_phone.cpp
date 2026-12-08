@@ -1225,7 +1225,7 @@ std::string wiredStartup(int fallbackMinor) {
     phone.raw("stale frame remainder", Bytes(stale.begin() + 2, stale.end()));
     watch(session, true);
     std::string failure;
-    if (!session.start(fds[0], true) || !phone.control(1, bytes({0, 6, 0, 1})) || session.projectionReady()) {
+    if (!session.start(fds[0], true) || !phone.control(1, bytes({0, 6, 0, 1})) || session.reachedDiscovery()) {
         failure = "wired link must request 6.1 and start unready";
     } else {
         const Bytes lower = bytes({0, 3, 0, 8, 0, 2, 0, 1, 0, fallbackMinor, 0xff, 0xff});
@@ -1241,7 +1241,7 @@ std::string wiredStartup(int fallbackMinor) {
             phone.raw("remainder and duplicate", Bytes(stale.begin() + 6, stale.end()) + stale);
         }
         if (failure.empty()) {
-            if (!phone.finishHandshake() || phone.lost() || session.projectionReady()) {
+            if (!phone.finishHandshake() || phone.lost() || session.reachedDiscovery()) {
                 failure = "fragmented TLS did not finish, or readiness was premature";
             } else {
                 phone.discover();
@@ -1265,6 +1265,8 @@ std::string wiredStartup(int fallbackMinor) {
                                 clock.advance(3000);
                                 if (!waitEnded(session) || session.endReason() != aa::AASession::End::Silent) {
                                     failure = "unanswered probe did not retire the idle link";
+                                } else if (!session.reachedDiscovery() || session.projectionReady()) {
+                                    failure = "ended session lost its discovery success or stayed ready";
                                 }
                             }
                         }
@@ -1275,6 +1277,17 @@ std::string wiredStartup(int fallbackMinor) {
     }
     session.stop();
     close(fds[1]);
+    if (failure.empty()) {
+        int next[2];
+        if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, next) != 0) {
+            return "restart socketpair";
+        }
+        if (!session.start(next[0], true) || session.reachedDiscovery()) {
+            failure = "discovery success leaked into the next session";
+        }
+        session.stop();
+        close(next[1]);
+    }
     return failure;
 }
 
