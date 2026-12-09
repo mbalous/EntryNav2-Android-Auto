@@ -44,11 +44,11 @@ The file is read at each start of Android Auto and holds until it stops.
    session through it, the same as over wireless. A phone that accepts the request without ever coming back as an
    accessory is asked five times at most, then left alone until it is plugged in again.
 
-The service never takes a USB interface from a driver or a BMW program. When the phone is in accessory mode but the
-service cannot use it (left that way after a *Stop Android Auto*, or held by a program of the car), it resets the
-phone, and only the phone: this amounts to unplugging it and plugging it back in. It then asks it again, three times at
-most, then leaves it alone until it is plugged in again. On *Stop Android Auto*, the phone is taken out of accessory
-mode the same way.
+The service never takes a USB interface from a driver or a BMW program. On *Stop Android Auto*, it tries to reset
+the same phone before releasing its accessory interface, provided it still owns the interface and the phone has
+only the Android Auto data interface. This lets phones that leave accessory mode on reset reconnect without
+unplugging. If another program already holds the interface or the phone stays stuck in accessory mode, unplug the
+phone, wait 10 seconds, and plug it back in.
 
 ## Limiting to one socket
 

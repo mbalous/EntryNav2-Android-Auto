@@ -9,6 +9,8 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <cstdio>
+#include <utility>
 #include <vector>
 
 #include "evo_log.hpp"
@@ -31,12 +33,13 @@ const size_t kWriteUnit = 65536 + 16;
 }  // namespace
 
 UsbBridge::UsbBridge(UsbDevice* device, const AccessoryEndpoints& endpoints, int socketFd, const std::string& port,
-                     unsigned bus, unsigned address)
+                     unsigned bus, unsigned address, std::function<bool()> resetOnStop)
     : device_(device),
       endpoints_(endpoints),
       port_(port),
       bus_(bus),
       address_(address),
+      resetOnStop_(std::move(resetOnStop)),
       socket_(socketFd),
       wake_{-1, -1},
       thread_(0),
@@ -88,8 +91,18 @@ void UsbBridge::run() {
     ELOG("UsbBridge", "phone on %s (bus %u, address %u): in 0x%02x, out 0x%02x, packets of %u", port_.c_str(), bus_,
          address_, endpoints_.in, endpoints_.out, endpoints_.outPacket);
     const char* why = carry();
-    ELOG("UsbBridge", "ended: %s; %llu bytes from the phone, %llu to it", why,
-         static_cast<unsigned long long>(fromPhone_.load()), static_cast<unsigned long long>(toPhone_.load()));
+    char resetStatus[64] = {};
+    if (device_ && (end_ == End::Stop || end_ == End::Session) && resetOnStop_ && resetOnStop_() && !device_->gone()) {
+        // The transfers have drained and we still own the interface; don't reopen it after release.
+        if (device_->reset()) {
+            snprintf(resetStatus, sizeof(resetStatus), "; USB reset requested");
+        } else {
+            snprintf(resetStatus, sizeof(resetStatus), "; USB reset failed: errno %d", errno);
+        }
+    }
+    ELOG("UsbBridge", "ended: %s; %llu bytes from the phone, %llu to it%s", why,
+         static_cast<unsigned long long>(fromPhone_.load()), static_cast<unsigned long long>(toPhone_.load()),
+         resetStatus);
     if (device_) {
         device_->releaseInterface(endpoints_.interface);
         delete device_;

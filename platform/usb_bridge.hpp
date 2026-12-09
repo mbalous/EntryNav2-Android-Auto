@@ -9,6 +9,7 @@
 #include <stdint.h>
 
 #include <atomic>
+#include <functional>
 
 #include "usb_accessory.hpp"
 #include "usb_device.hpp"
@@ -22,7 +23,7 @@ public:
     // ends (the phone is unplugged or stops answering, or the session closed its end) the interface is released and
     // both are closed, which the session sees as the phone leaving.
     UsbBridge(UsbDevice* device, const AccessoryEndpoints& endpoints, int socketFd, const std::string& port = "",
-              unsigned bus = 0, unsigned address = 0);
+              unsigned bus = 0, unsigned address = 0, std::function<bool()> resetOnStop = {});
     ~UsbBridge();  // ends the bridge and joins its thread
 
     bool start();
@@ -44,6 +45,7 @@ private:
     AccessoryEndpoints endpoints_;
     std::string port_;
     unsigned bus_, address_;
+    std::function<bool()> resetOnStop_;
     int socket_;
     int wake_[2];  // written by the destructor: the thread leaves poll()
     pthread_t thread_;

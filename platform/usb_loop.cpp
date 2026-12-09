@@ -295,7 +295,14 @@ private:
             openFailed(phone, why);
             return;
         }
-        bridge_.reset(new UsbBridge(device.release(), endpoints, fds[0], phone.port, phone.bus, phone.address));
+        auto resetOnStop = [this, phone]() {
+            UsbPhone now;
+            return host_.stopRequested() && phone.product == 0x2d00 && phone.interfaces == 1 && !phone.serial.empty() &&
+                   readUsbDevice(setup_.sysfs, phone.port, now) && sameEnumeration(phone, now) && now.interfaces == 1 &&
+                   now.serial == phone.serial;
+        };
+        bridge_.reset(
+            new UsbBridge(device.release(), endpoints, fds[0], phone.port, phone.bus, phone.address, resetOnStop));
         if (!bridge_->start()) {
             bridge_.reset();
             close(fds[1]);

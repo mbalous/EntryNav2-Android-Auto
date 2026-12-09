@@ -190,6 +190,7 @@ struct Phone {
     bool staysPut;   // takes the request to start as an accessory, and never becomes one
     unsigned accessoryProduct = 0x2d01;
     unsigned opens, protocolAsked, started, resets, claims, releases, submissions;
+    unsigned claimedResets = 0;
     unsigned probeFailures, protocolVersion;
     unsigned resetGoneAt;
     bool resetGoneReenumerates;
@@ -371,11 +372,13 @@ public:
             errno = EBUSY;
             return false;
         }
+        claimed_ = true;
         return true;
     }
     void releaseInterface(unsigned number) override {
         Lock lock(phone_.mu);
         CHECK(number == 0);
+        claimed_ = false;
         ++phone_.releases;
     }
     bool reset() override {
@@ -386,6 +389,9 @@ public:
             return false;
         }
         ++phone_.resets;
+        if (claimed_) {
+            ++phone_.claimedResets;
+        }
         phone_.strings.clear();
         if (phone_.resetInPlace) {
             return true;
@@ -503,6 +509,7 @@ private:
     unsigned address_;
     Bus* bus_;
     unsigned generation_;
+    bool claimed_ = false;
     std::vector<evo::UsbTransfer*> pending_;
     std::set<evo::UsbTransfer*> cancelled_;
 };

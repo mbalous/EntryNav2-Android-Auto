@@ -152,6 +152,56 @@ void preplugged() {
     CHECK(phone.count(&fake::Phone::resets) == 0 && phone.count(&fake::Phone::releases) == 1);
 }
 
+void restartWithoutUnplugging() {
+    fake::Bus bus;
+    fake::Phone phone;
+    phone.accessoryProduct = 0x2d00;
+    phone.serial = "same";
+    phones = {&phone};
+    phone.plug(bus, "1-1");
+    for (unsigned attempt = 1; attempt <= 2; ++attempt) {
+        {
+            Run run(bus);
+            run.waitHanded(1);
+            CHECK(phone.count(&fake::Phone::started) == attempt);
+        }
+        CHECK(phone.count(&fake::Phone::resets) == attempt);
+        CHECK(phone.count(&fake::Phone::claimedResets) == attempt);
+        CHECK(phone.count(&fake::Phone::releases) == attempt);
+    }
+}
+
+enum class StopCase { SessionEnded, IdentityChanged, ResetFailed, Busy };
+
+void stopWithAccessory(StopCase test) {
+    fake::Bus bus;
+    fake::Phone phone;
+    phone.accessoryProduct = 0x2d00;
+    phone.serial = "original";
+    phone.resetGoneAt = test == StopCase::ResetFailed ? 1 : 0;
+    phone.held = test == StopCase::Busy;
+    phones = {&phone};
+    phone.plug(bus, "1-1", true);
+    {
+        Run run(bus);
+        if (test == StopCase::Busy) {
+            run.waitTurns(5);
+            CHECK(phone.count(&fake::Phone::claims) == 1 && run.host.handed == 0);
+        } else {
+            run.waitHanded(1);
+            if (test == StopCase::IdentityChanged) {
+                bus.put("1-1", "serial", "different");
+            } else if (test == StopCase::SessionEnded) {
+                run.host.endSession(Host::End::Stop);
+                CHECK(fake::within(2000, [&]() { return phone.count(&fake::Phone::releases) == 1; }));
+            }
+        }
+    }
+    const unsigned resets = test == StopCase::ResetFailed ? 1 : 0;
+    CHECK(phone.count(&fake::Phone::resets) == resets && phone.count(&fake::Phone::claimedResets) == resets);
+    CHECK(phone.count(&fake::Phone::releases) == (test == StopCase::Busy ? 0 : 1));
+}
+
 void hotplugAndUnplugDuringHandshake() {
     fake::Bus bus;
     fake::Phone phone;
@@ -435,6 +485,11 @@ void lowerProfileReopensOnlySameDevice() {
 int main() {
     deduplicatedStartupSnapshot();
     preplugged();
+    restartWithoutUnplugging();
+    stopWithAccessory(StopCase::SessionEnded);
+    stopWithAccessory(StopCase::IdentityChanged);
+    stopWithAccessory(StopCase::ResetFailed);
+    stopWithAccessory(StopCase::Busy);
     hotplugAndUnplugDuringHandshake();
     transientClaimContention();
     claimPermissionFailure();
