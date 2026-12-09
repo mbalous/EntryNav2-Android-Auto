@@ -4,8 +4,9 @@
 Android Auto, or when the car's Wi-Fi lags. Where the tests stand is in the
 [changelog](../CHANGELOG.md).
 
-With the cable, the picture, the controls, the microphone, the GPS and the guidance go through USB. **The sound stays on
-the car's Bluetooth**, as with wireless: the phone must therefore stay paired with the car.
+With the cable, the picture, controls, microphone, GPS and guidance data go through USB. With
+**Android Auto sound (experimental)** enabled and BMW's CarPlay audio path available, music and spoken guidance
+also go through USB. Otherwise, they use Bluetooth without interrupting USB projection. Calls stay on Bluetooth.
 
 ## Choosing the cable or wireless
 
