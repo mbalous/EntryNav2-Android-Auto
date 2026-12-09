@@ -137,9 +137,8 @@ music, `0x31A` for each prompt and `0x319` for the Assistant's voice, then write
 writes to (`entertainment`, `carplay_alt` and `tts`, `/etc/asound.conf`). Calls stay on Bluetooth. The service reads
 the box when it starts: changed while Android Auto runs, it stops Android Auto and starts it again.
 
-The sound travels over USB in cable mode, or over the same 2.4 GHz Wi-Fi link as the picture in wireless mode.
-It is uncompressed: about 1.5 Mbit/s for the music (48 kHz stereo) and up to 0.8 Mbit/s more during a prompt.
-That is little for a good link, but
+In wireless mode, sound shares the 2.4 GHz Wi-Fi link with the picture, uncompressed: about 1.5 Mbit/s for the music
+(48 kHz stereo) and up to 0.8 Mbit/s more during a prompt. That is little for a good link, but
 it may make a link that already lags (see [Wi-Fi quality](#wi-fi-quality)) lag more: with a slow wireless picture,
 leave the box unticked.
 
