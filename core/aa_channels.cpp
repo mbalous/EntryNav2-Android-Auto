@@ -264,12 +264,18 @@ void AASession::onDiscovery() {
         buildCarServiceDiscovery(kDhuSdpProtobuf, kDhuSdpProtobufLen, softwareVersion_, display_, carMake_, codedSide_,
                                  codedModel_, audioOverAa_, fuelKnown ? &carFuel : nullptr, inbox_.carSensorsGiven()));
     if (sendSealed(channel::kControl, response)) {
+        const char* audio = "";
         if (wired_) {
+            if (!discoveryReady_) {
+                audio = audioOverAa_ ? "; USB audio: media and guidance over Android Auto"
+                                     : "; USB audio: media and guidance over Bluetooth";
+            }
             startup_ = Startup::Running;
             wiredActivity_ = nowMs();
             discoveryReady_ = true;
         }
-        printf("[AASession] >>> Sent ServiceDiscoveryResponse (%u bytes)\n", static_cast<unsigned>(response.size()));
+        printf("[AASession] >>> Sent ServiceDiscoveryResponse (%u bytes)%s\n", static_cast<unsigned>(response.size()),
+               audio);
     } else if (wired_) {
         endReason_ = End::Discovery;
         sendBroken_ = true;

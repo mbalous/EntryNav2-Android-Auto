@@ -2065,6 +2065,52 @@ unsigned audioTypeOf(const std::vector<unsigned>& channels, const std::vector<un
     return ~0u;  // not declared
 }
 
+std::string wiredSound() {
+    for (const bool direct : {false, true}) {
+        std::vector<std::string> log;
+        fake::SessionClock clock;
+        aa::AASession session;
+        clock.attach(session);
+        g_carTakesSound = direct;
+        session.setAudioPath(carTakesSound, onSound);
+        int fds[2];
+        if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, fds) != 0) {
+            return "socketpair";
+        }
+        Phone phone(fds[1], log, true);
+        std::string failure;
+        if (!session.start(fds[0], true) || !phone.control(1, bytes({0, 6, 0, 1}))) {
+            failure = "wired version request missing";
+        } else {
+            phone.send(0, kPlain, bytes({0, 2, 0, 6, 0, 1, 0, 0}));
+            if (!phone.finishHandshake()) {
+                failure = "wired handshake failed";
+            } else {
+                phone.discover();
+                if (!phone.control(6) || !clock.seen(session) || !session.projectionReady()) {
+                    failure = "wired discovery did not establish projection";
+                } else {
+                    std::vector<unsigned> channels, types;
+                    const auto response = std::find_if(log.begin(), log.end(), [](const std::string& line) {
+                        return line.find("hu ch=0") == 0 && line.find(" 0006 ") != std::string::npos;
+                    });
+                    if (response == log.end() || !declared(*response, channels, types) ||
+                        audioTypeOf(channels, types, 9) != (direct ? 3u : ~0u) ||
+                        audioTypeOf(channels, types, 8) != (direct ? 1u : 2u)) {
+                        failure = direct ? "direct USB audio sinks missing" : "Bluetooth fallback changed discovery";
+                    }
+                }
+            }
+        }
+        session.stop();
+        close(fds[1]);
+        if (!failure.empty()) {
+            return failure;
+        }
+    }
+    return std::string();
+}
+
 std::string phoneSound() {
     std::string description[3];  // without the box, the car's no, its yes
     std::vector<std::string> sounds[3];
@@ -2958,6 +3004,7 @@ int main(int argc, char** argv) {
     takeEvents();
     const std::string deferredFocus = writing ? std::string() : deferredFocusOnSetup();
     takeEvents();
+    const std::string usbSound = writing ? std::string() : wiredSound();
     const std::string sound = writing ? std::string() : phoneSound();
     takeEvents();
     const std::string musicAcks = writing ? std::string() : musicAckedAsPlayed();
@@ -3023,6 +3070,11 @@ int main(int argc, char** argv) {
         return 1;
     }
     puts("PASS wired startup: stale/split frames, fallback, fragmented TLS, discovery, and liveness");
+    if (!usbSound.empty()) {
+        printf("FAIL wired audio discovery: %s\n", usbSound.c_str());
+        return 1;
+    }
+    puts("PASS wired audio discovery: direct PCM or Bluetooth without blocking projection");
     if (!broken.empty()) {
         printf("FAIL session, broken stream: %s\n", broken.c_str());
         return 1;
