@@ -71,6 +71,49 @@ void endpoints() {
     CHECK(!evo::readAccessoryEndpoints(bus.root.c_str(), "1-1", found));
 }
 
+void chargingOnlyFallback() {
+    fake::Bus bus;
+    std::vector<evo::UsbPhone> phones;
+    bus.device("1-1", 1, 2, 0x2717, 0xff40, 0, 0);
+    bus.device("1-2", 1, 3, 0x18d1, 0x2d02, 0, 0xff);
+    bus.device("1-3", 1, 4, 0x0781, 0x5567, 0, 8);
+    evo::listUsbPhones(bus.root.c_str(), "", phones);
+    CHECK(phones.size() == 1 && phones[0].port == "1-1" && !phones[0].accessory);
+    bus.device("1-4", 1, 5, 0x1234, 0x5678, 0, 0);
+    evo::listUsbPhones(bus.root.c_str(), "", phones);
+    CHECK(phones.empty());
+}
+
+void scanDiagnostics() {
+    fake::Bus bus;
+    std::vector<evo::UsbPhone> phones;
+    std::vector<std::string> lines;
+    CHECK(evo::listUsbPhones(bus.root.c_str(), "", phones, &lines) == 0 && lines.empty());
+    CHECK(evo::listUsbPhones((bus.root + "/missing").c_str(), "", phones, &lines) == ENOENT && lines.empty());
+
+    bus.device("1-1", 1, 2, 0x2717, 0xff40, 0, 0);
+    bus.put("1-1", "serial", "serial-not-for-diagnostics");
+    bus.device("1-2", 1, 3, 0x18d1, 0x2d02, 0, 0xff);
+    bus.device("1-3", 1, 4, 0x0781, 0x5567, 0, 8);
+    CHECK(evo::listUsbPhones(bus.root.c_str(), "", phones, &lines) == 0 && lines.size() == 3 && phones.size() == 1);
+    CHECK(lines[0].find("1-1: VID:PID 2717:ff40") == 0);
+    CHECK(lines[0].find("interface classes 00; candidate: sole fallback") != std::string::npos);
+    CHECK(lines[0].find("serial-not-for-diagnostics") == std::string::npos);
+    CHECK(lines[1].find("skipped: audio-only AOA mode") != std::string::npos);
+    CHECK(lines[2].find("interface classes 08; skipped: peripheral interface class") != std::string::npos);
+
+    bus.device("1-4", 1, 5, 0x18d1, 0x2d00, 0, 0xff);
+    bus.device("1-5", 1, 6, 0x04e8, 0x6860, 0, 6);
+    bus.put("1-5", "devnum", "unavailable");
+    CHECK(evo::listUsbPhones(bus.root.c_str(), "", phones, &lines) == 0 && lines.size() == 5 && phones.size() == 1);
+    CHECK(lines[0].find("skipped: a stronger USB candidate is present") != std::string::npos);
+    CHECK(lines[3].find("candidate: AOA data mode, no unambiguous bulk IN/OUT pair yet") != std::string::npos);
+    CHECK(lines[4].find("1-5: VID:PID 04e8:6860") == 0);
+    CHECK(lines[4].find("skipped: device descriptors unreadable or still enumerating") != std::string::npos);
+    CHECK(evo::listUsbPhones(bus.root.c_str(), "1-1", phones, &lines) == 0 && lines.size() == 5 && phones.size() == 1);
+    CHECK(lines[3].find("skipped: outside configured port") != std::string::npos);
+}
+
 void concurrentBusChanges() {
     fake::Bus bus;
     std::atomic<bool> start(false);
@@ -220,6 +263,8 @@ int main() {
     portNames();
     whoIsAsked();
     endpoints();
+    chargingOnlyFallback();
+    scanDiagnostics();
     concurrentBusChanges();
     oldDeviceCannotResetReplacement(false);
     oldDeviceCannotResetReplacement(true);

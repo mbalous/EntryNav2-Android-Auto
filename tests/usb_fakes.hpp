@@ -122,9 +122,9 @@ struct Bus {
         moveIn(describe(bus, address, vendor, product, deviceClass, interfaceClass), port);
     }
     // A phone in accessory mode: interface 0 with its two bulk endpoints, as the kernel shows them.
-    void accessory(const std::string& port, unsigned bus, unsigned address) {
+    void accessory(const std::string& port, unsigned bus, unsigned address, unsigned product = 0x2d01) {
         std::lock_guard<std::recursive_mutex> lock(mu);
-        const std::string aside = describe(bus, address, 0x18d1, 0x2d01, 0, 0xff);
+        const std::string aside = describe(bus, address, 0x18d1, product, 0, 0xff);
         put(aside + "/interface", "bInterfaceSubClass", "ff");
         endpoint(aside + "/interface/ep_81", "81");
         endpoint(aside + "/interface/ep_01", "01");
@@ -142,7 +142,9 @@ private:
         put(aside + "/device", "idVendor", number("%04x", vendor));
         put(aside + "/device", "idProduct", number("%04x", product));
         put(aside + "/device", "bDeviceClass", number("%02x", deviceClass));
+        put(aside + "/device", "bNumInterfaces", "1");
         put(aside + "/interface", "bInterfaceClass", number("%02x", interfaceClass));
+        put(aside + "/interface", "bInterfaceNumber", "00");
         put(aside + "/interface", "bInterfaceSubClass", "01");
         return aside;
     }
@@ -173,16 +175,22 @@ struct Phone {
     pthread_mutex_t mu;
     int wake[2];
     Bus* bus;
-    std::string port;
+    std::string port, serial, accessorySerial;
     unsigned busNumber, address, vendor, product, generation;
     bool android;    // answers the accessory protocol request
     bool held;       // another program holds interface 0 (EBUSY)
     int claimErrno;  // non-zero: claimInterface fails with this errno (overrides held)
     int readStatus;
+    int startResult = 0;
+    bool resetInPlace = false;
+    bool emptyReads = false;
+    bool shortWrite = false;
     bool unplugged;  // the device left: transfers never come back
     bool stuckOut;   // takes no data
     bool staysPut;   // takes the request to start as an accessory, and never becomes one
+    unsigned accessoryProduct = 0x2d01;
     unsigned opens, protocolAsked, started, resets, claims, releases, submissions;
+    unsigned claimedResets = 0;
     unsigned probeFailures, protocolVersion;
     unsigned resetGoneAt;
     bool resetGoneReenumerates;
@@ -237,9 +245,12 @@ struct Phone {
         bus = &b;
         port = p;
         if (asAccessory) {
-            bus->accessory(port, busNumber, address);
+            bus->accessory(port, busNumber, address, accessoryProduct);
         } else {
             bus->device(port, busNumber, address, vendor, product, 0, 6);
+        }
+        if (!serial.empty()) {
+            bus->put(port, "serial", serial);
         }
         generation = bus->generation(port);
     }
@@ -328,11 +339,18 @@ public:
         }
         CHECK(request == 53 && type == 0x40 && size == 0);
         ++phone_.started;
+        if (phone_.startResult) {
+            return phone_.startResult;
+        }
         if (phone_.staysPut) {
             return 0;
         }
         if (phone_.bus) {
-            phone_.bus->accessory(phone_.port, phone_.busNumber, ++phone_.address);
+            phone_.bus->accessory(phone_.port, phone_.busNumber, ++phone_.address, phone_.accessoryProduct);
+            const auto& serial = phone_.accessorySerial.empty() ? phone_.serial : phone_.accessorySerial;
+            if (!serial.empty()) {
+                phone_.bus->put(phone_.port, "serial", serial);
+            }
             phone_.generation = phone_.bus->generation(phone_.port);
         }
         return -ENODEV;  // as when the phone leaves before it acknowledges
@@ -354,11 +372,13 @@ public:
             errno = EBUSY;
             return false;
         }
+        claimed_ = true;
         return true;
     }
     void releaseInterface(unsigned number) override {
         Lock lock(phone_.mu);
         CHECK(number == 0);
+        claimed_ = false;
         ++phone_.releases;
     }
     bool reset() override {
@@ -369,7 +389,13 @@ public:
             return false;
         }
         ++phone_.resets;
+        if (claimed_) {
+            ++phone_.claimedResets;
+        }
         phone_.strings.clear();
+        if (phone_.resetInPlace) {
+            return true;
+        }
         if (phone_.resets == phone_.resetGoneAt) {
             if (phone_.resetGoneReenumerates && phone_.bus) {
                 phone_.held = false;
@@ -382,6 +408,9 @@ public:
         }
         if (phone_.bus) {
             phone_.bus->device(phone_.port, phone_.busNumber, ++phone_.address, phone_.vendor, phone_.product, 0, 6);
+            if (!phone_.serial.empty()) {
+                phone_.bus->put(phone_.port, "serial", phone_.serial);
+            }
             phone_.generation = phone_.bus->generation(phone_.port);
         }
         return true;
@@ -421,20 +450,24 @@ public:
                     return transfer;
                 }
                 if (phone_.toCar.empty()) {
-                    continue;
+                    if (!phone_.emptyReads) {
+                        continue;
+                    }
+                    transfer->done = 0;
+                } else {
+                    const std::vector<uint8_t> bytesIn = phone_.toCar.front();
+                    phone_.toCar.pop_front();
+                    CHECK(bytesIn.size() <= transfer->data.size());
+                    memcpy(&transfer->data[0], bytesIn.data(), bytesIn.size());
+                    transfer->done = bytesIn.size();
                 }
-                const std::vector<uint8_t> bytesIn = phone_.toCar.front();
-                phone_.toCar.pop_front();
-                CHECK(bytesIn.size() <= transfer->data.size());
-                memcpy(&transfer->data[0], bytesIn.data(), bytesIn.size());
-                transfer->done = bytesIn.size();
                 transfer->status = 0;
             } else {
                 if (phone_.stuckOut) {
                     continue;
                 }
-                phone_.fromCar.push_back(transfer->data);
-                transfer->done = transfer->data.size();
+                transfer->done = phone_.shortWrite ? transfer->data.size() / 2 : transfer->data.size();
+                phone_.fromCar.emplace_back(transfer->data.begin(), transfer->data.begin() + transfer->done);
                 transfer->status = 0;
             }
             pending_.erase(pending_.begin() + i);
@@ -476,6 +509,7 @@ private:
     unsigned address_;
     Bus* bus_;
     unsigned generation_;
+    bool claimed_ = false;
     std::vector<evo::UsbTransfer*> pending_;
     std::set<evo::UsbTransfer*> cancelled_;
 };

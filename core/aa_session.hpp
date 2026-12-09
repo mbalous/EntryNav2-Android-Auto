@@ -64,10 +64,15 @@ public:
 
     // Takes the socket and starts the session thread; a session still running is ended first, and its ended
     // callback runs. False when the thread could not start: the socket is closed.
-    bool start(int client_fd);
+    enum class End { None, Io, Framing, Silent, Version, Tls, Discovery, Goodbye, Stopped, Lower12, Lower16 };
+    bool start(int client_fd, bool wired = false, unsigned wiredOpeningMinor = 0);
     // Ends the session and joins its thread. The ended callback does not run.
     void stop();
     bool isActive() const { return running(); }
+    bool projectionReady() const { return running() && discoveryReady_.load(); }
+    // Wired discovery succeeded in this session; retained after termination until the next start().
+    bool reachedDiscovery() const { return discoveryReady_.load(); }
+    End endReason() const { return endReason_.load(); }
     // The longest time the phone sent nothing since the previous call, in milliseconds, and starts over. Any thread.
     // After 2 s of silence the head unit pings the phone, which answers at once: seconds here are a link that stalled.
     uint32_t takeLongestSilenceMs() { return longestSilenceMs_.exchange(0); }
@@ -183,6 +188,8 @@ private:
 
     // The wire (aa_session.cpp).
     bool receiveExactly(uint8_t* to, size_t size);  // also sends the car's input when it is posted
+    bool drainWiredInput();
+    bool requestWiredVersion(unsigned major, unsigned minor);
     bool sendExactly(const uint8_t* data, size_t size);
     bool sendFrame(uint8_t channel, uint8_t flags, const uint8_t* payload, size_t size);
     bool sendPlain(uint8_t channel, const Message& message);
@@ -211,7 +218,7 @@ private:
     // One handler per route (aa_channels.cpp); dispatch() is false when the session must end.
     bool dispatch(uint8_t channel, const Message& message);
     bool onControl(uint16_t id, const Message& message);
-    void onVersion(const Message& message);
+    bool onVersion(const Message& message);
     bool onTlsHandshake(const Message& message);
     void onDiscovery();
     void onAudioFocus(const Message& message);
@@ -260,6 +267,16 @@ private:
     std::atomic<uint32_t> longestSilenceMs_;
     std::atomic<uint32_t> forcedAcks_;
     std::atomic<bool> goodbye_;  // set on the session thread, read by the ended callback
+    std::atomic<bool> discoveryReady_;
+    std::atomic<End> endReason_;
+    enum class Startup { Version, FinalVersion, Tls, Discovery, Running };
+    Startup startup_;
+    bool wired_;
+    uint64_t stageSince_;
+    uint64_t wiredActivity_, wiredPingAt_;
+    bool wiredPingPending_;
+    unsigned requestedMinor_, wiredOpeningMinor_;
+    Message openingReply_;
     // Session thread only.
     uint64_t lastReceivedMs_;  // when the phone last sent anything, 0 before its first byte
     uint64_t connectedMs_;     // when the session thread started on this connection

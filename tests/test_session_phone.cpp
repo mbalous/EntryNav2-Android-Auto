@@ -367,7 +367,8 @@ private:
 
 class Phone {
 public:
-    Phone(int fd, std::vector<std::string>& log) : fd_(fd), log_(log), quiet_(false), pings_(0), lost_(false) {}
+    Phone(int fd, std::vector<std::string>& log, bool wired = false)
+        : fd_(fd), log_(log), quiet_(false), pings_(0), lost_(false), wired_(wired), packetAt_(0) {}
 
     // A whole message; a flag with 0x08 encrypts it.
     void send(uint8_t channel, uint8_t flags, const Bytes& message) {
@@ -418,7 +419,7 @@ public:
         }
         ++pings_;
         const Bytes ping = bytes({0x00, 0x0b, 0x08, 0x80 | (pings_ & 0x7f), 0x7f});
-        send(0, kPlain, ping);
+        send(0, wired_ ? kSealed : kPlain, ping);
         const Bytes answer = bytes({0x00, 0x0c, 0x08, 0x80 | (pings_ & 0x7f), 0x7f});
         uint8_t channel = 0, flags = 0;
         Bytes message;
@@ -443,13 +444,29 @@ public:
         Bytes message;
         receive(channel, flags, message);  // VersionRequest
         send(0, kPlain, bytes({0x00, 0x02, 0x00, 0x01, 0x00, 0x06, 0x00, 0x00}));
+        return finishFlights(tail);
+    }
+    bool control(uint8_t id, const Bytes& body = Bytes()) {
+        uint8_t channel = 0, flags = 0;
+        Bytes message;
+        return receive(channel, flags, message) > 0 && channel == 0 &&
+               (body.empty() ? message.size() >= 2 && message[0] == 0 && message[1] == id
+                             : message == bytes({0, id}) + body);
+    }
+    bool finishHandshake() { return finishFlights(Bytes()) && control(4); }
+    bool finishFlights(const Bytes& tail) {
+        uint8_t channel = 0, flags = 0;
+        Bytes message;
         for (int flight = 0; flight < 2 && !lost_; ++flight) {
             if (receive(channel, flags, message) <= 0 || message.size() < 3) {
                 return false;
             }
             const Bytes answer = bytes({0x00, 0x03}) + tls_.step(Bytes(message.begin() + 2, message.end())) +
                                  (flight == 1 ? tail : Bytes());
-            if (answer.size() <= 0xffff) {
+            if (wired_ && flight == 0 && answer.size() > 7) {
+                send(0, kPlain, Bytes(answer.begin(), answer.begin() + 7));
+                send(0, kPlain, bytes({0, 3}) + Bytes(answer.begin() + 7, answer.end()));
+            } else if (answer.size() <= 0xffff) {
                 send(0, kPlain, answer);
             } else {
                 piece(0, 0x01, Bytes(answer.begin(), answer.begin() + 0xffff), static_cast<uint32_t>(answer.size()));
@@ -470,7 +487,9 @@ public:
     }
     void discover() {
         send(0, kSealed, bytes({0x00, 0x05, 0x22, 0x05}) + text("Phone"));
-        settle();
+        if (!wired_) {
+            settle();
+        }
     }
     // The phone shuts its side, then records what the head unit still sends until it closes.
     void leave() {
@@ -486,6 +505,18 @@ public:
         }
     }
     void setQuiet(bool quiet) { quiet_ = quiet; }
+    bool headUnitPing(bool answer) {
+        uint8_t channel = 0, flags = 0;
+        Bytes message;
+        if (receive(channel, flags, message) <= 0 || channel != 0 || flags != kSealed || message.size() <= 2 ||
+            message[0] != 0x00 || message[1] != 0x0b) {
+            return false;
+        }
+        if (answer) {
+            send(0, kSealed, bytes({0x00, 0x0c}) + Bytes(message.begin() + 2, message.end()));
+        }
+        return true;
+    }
     // The phone says nothing of its own for ms milliseconds of the session's clock, moved 500 ms at a time, and counts
     // the head unit's encrypted pings, answering each with the same timestamp when asked to: the session takes the
     // answer in before the clock moves on. Stops early when the head unit closes.
@@ -551,9 +582,26 @@ private:
     int readExact(uint8_t* p, size_t n) {
         size_t done = 0;
         while (done < n) {
+            if (wired_ && packetAt_ < packet_.size()) {
+                const size_t take = std::min(n - done, packet_.size() - packetAt_);
+                memcpy(p + done, packet_.data() + packetAt_, take);
+                done += take;
+                packetAt_ += take;
+                continue;
+            }
             pollfd pfd = {fd_, POLLIN, 0};
             if (poll(&pfd, 1, kWaitMs) <= 0) {
                 return -1;
+            }
+            if (wired_) {
+                packet_.resize(65544);
+                const ssize_t got = recv(fd_, packet_.data(), packet_.size(), MSG_TRUNC);
+                if (got <= 0 || static_cast<size_t>(got) > packet_.size()) {
+                    return 0;
+                }
+                packet_.resize(static_cast<size_t>(got));
+                packetAt_ = 0;
+                continue;
             }
             const ssize_t got = read(fd_, p + done, n - done);
             if (got <= 0) {
@@ -597,6 +645,9 @@ private:
     bool quiet_;
     int pings_;
     bool lost_;  // the head unit closed or went silent: later steps record nothing more
+    bool wired_;
+    Bytes packet_;
+    size_t packetAt_;
 };
 
 // One session on a fresh socketpair, the phone end for the test; on the test's clock when one is given.
@@ -1157,6 +1208,124 @@ std::string quietPhone() {
         return format("silent phone: closed=%d, %d pings, ended after %lld ms", phone.lost() ? 1 : 0, ignored, lasted);
     }
     return std::string();
+}
+
+std::string wiredStartup(int fallbackMinor) {
+    std::vector<std::string> log;
+    fake::SessionClock clock;
+    aa::AASession session;
+    clock.attach(session);
+    int fds[2];
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, fds) != 0) {
+        return "socketpair";
+    }
+    Phone phone(fds[1], log, true);
+    const Bytes stale = bytes({0, 3, 0, 8, 0, 2, 0, 6, 0, 1, 0, 0});
+    phone.raw("stale frame header prefix", Bytes(stale.begin(), stale.begin() + 2));
+    phone.raw("stale frame remainder", Bytes(stale.begin() + 2, stale.end()));
+    watch(session, true);
+    std::string failure;
+    if (!session.start(fds[0], true) || !phone.control(1, bytes({0, 6, 0, 1})) || session.reachedDiscovery()) {
+        failure = "wired link must request 6.1 and start unready";
+    } else {
+        const Bytes lower = bytes({0, 3, 0, 8, 0, 2, 0, 1, 0, fallbackMinor, 0xff, 0xff});
+        if (fallbackMinor) {
+            phone.raw("opening rejection and buffered duplicate", lower + lower);
+            if (!phone.control(1, bytes({0, 1, 0, fallbackMinor}))) {
+                failure = "lower version was not requested before TLS";
+            }
+            phone.raw("late opening rejection", lower);
+            phone.send(0, kPlain, bytes({0, 2, 0, 1, 0, fallbackMinor, 0, 0}));
+        } else {
+            phone.raw("split fresh reply", Bytes(stale.begin(), stale.begin() + 6));
+            phone.raw("remainder and duplicate", Bytes(stale.begin() + 6, stale.end()) + stale);
+        }
+        if (failure.empty()) {
+            if (!phone.finishHandshake() || phone.lost() || session.reachedDiscovery()) {
+                failure = "fragmented TLS did not finish, or readiness was premature";
+            } else {
+                phone.discover();
+                if (!phone.control(6) || !clock.seen(session) || !session.projectionReady()) {
+                    failure = "discovery response did not establish readiness";
+                } else {
+                    clock.advance(2000);
+                    if (!phone.headUnitPing(true)) {
+                        failure = "idle wired link did not issue or handle an encrypted ping";
+                    } else {
+                        phone.settle();
+                        clock.advance(2000);
+                        if (!phone.headUnitPing(false)) {
+                            failure = "answering the previous ping did not allow a fresh probe";
+                        } else {
+                            phone.settle();  // Authenticated traffic, but no reply to the head unit's probe.
+                            clock.advance(2000);
+                            if (!phone.headUnitPing(false)) {
+                                failure = "resumed encrypted traffic did not retire the idle probe";
+                            } else {
+                                clock.advance(3000);
+                                if (!waitEnded(session) || session.endReason() != aa::AASession::End::Silent) {
+                                    failure = "unanswered probe did not retire the idle link";
+                                } else if (!session.reachedDiscovery() || session.projectionReady()) {
+                                    failure = "ended session lost its discovery success or stayed ready";
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    session.stop();
+    close(fds[1]);
+    if (failure.empty()) {
+        int next[2];
+        if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, next) != 0) {
+            return "restart socketpair";
+        }
+        if (!session.start(next[0], true) || session.reachedDiscovery()) {
+            failure = "discovery success leaked into the next session";
+        }
+        session.stop();
+        close(next[1]);
+    }
+    return failure;
+}
+
+std::string ambiguousWiredReply() {
+    std::vector<std::string> log;
+    fake::SessionClock clock;
+    aa::AASession session;
+    clock.attach(session);
+    int fds[2];
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, fds) != 0) {
+        return "socketpair";
+    }
+    Phone phone(fds[1], log, true);
+    watch(session, true);
+    std::string failure;
+    if (!session.start(fds[0], true) || !phone.control(1, bytes({0, 6, 0, 1}))) {
+        failure = "opening request missing";
+    } else {
+        const Bytes reply = bytes({0, 2, 0, 1, 0, 7, 0, 2});
+        phone.send(0, kPlain, reply);
+        if (!phone.control(1, bytes({0, 1, 0, 6}))) {
+            failure = "lower request missing";
+        } else {
+            phone.send(0, kPlain, reply);
+            pollfd p = {fds[1], POLLIN, 0};
+            if (poll(&p, 1, 150) != 0) {
+                failure = "ambiguous reply caused a response before the deadline";
+            }
+            clock.advance(5000);
+            if (!waitEnded(session) || session.endReason() != aa::AASession::End::Lower16 ||
+                session.projectionReady()) {
+                failure = "indistinguishable duplicate did not request a fresh lower-version link";
+            }
+        }
+    }
+    close(fds[1]);
+    session.stop();
+    return failure;
 }
 
 // Encrypted frames that never give a whole record: the first one announces an application record of 16 KB, the next
@@ -2766,6 +2935,11 @@ int main(int argc, char** argv) {
     takeEvents();
     const std::string quiet = writing ? std::string() : quietPhone();
     takeEvents();
+    const std::string wired = writing ? std::string() : wiredStartup(0);
+    const std::string fallback = writing ? std::string() : wiredStartup(6);
+    const std::string legacy = writing ? std::string() : wiredStartup(2);
+    const std::string ambiguous = writing ? std::string() : ambiguousWiredReply();
+    takeEvents();
     const std::string broken = writing ? std::string() : brokenStream();
     takeEvents();
     const std::string corrupted = writing ? std::string() : corruptedRecord();
@@ -2843,6 +3017,12 @@ int main(int argc, char** argv) {
         return 1;
     }
     puts("PASS session, quiet phone: answered pings keep it, unanswered ones end it within the silence limit");
+    if (!wired.empty() || !fallback.empty() || !legacy.empty() || !ambiguous.empty()) {
+        printf("FAIL wired startup: 6.1 '%s', 1.6 '%s', 1.2 '%s', ambiguous '%s'\n", wired.c_str(), fallback.c_str(),
+               legacy.c_str(), ambiguous.c_str());
+        return 1;
+    }
+    puts("PASS wired startup: stale/split frames, fallback, fragmented TLS, discovery, and liveness");
     if (!broken.empty()) {
         printf("FAIL session, broken stream: %s\n", broken.c_str());
         return 1;

@@ -35,7 +35,7 @@ struct Link {
     explicit Link(bool unplugged = false) {
         phone.unplugged = unplugged;
         int fds[2];
-        CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+        CHECK(socketpair(AF_UNIX, SOCK_SEQPACKET, 0, fds) == 0);
         session = fds[1];
         bridge = new evo::UsbBridge(new fake::Device(phone), endpoints(), fds[0]);
         CHECK(bridge->start());
@@ -52,8 +52,8 @@ struct Link {
         Bytes got;
         pollfd p = {session, POLLIN, 0};
         while (got.size() < size && poll(&p, 1, 2000) == 1) {
-            uint8_t bytes[4096];
-            const ssize_t n = recv(session, bytes, std::min(sizeof(bytes), size - got.size()), 0);
+            uint8_t bytes[16384];
+            const ssize_t n = recv(session, bytes, sizeof(bytes), 0);
             if (n <= 0) {
                 break;
             }
@@ -73,16 +73,11 @@ struct Link {
 
 void toThePhone() {
     Link link;
-    // Two frames and the start of a third in one write: one transfer per whole frame, the third when it is whole.
+    // The local sender supplies each write unit; the USB worker does not interpret it.
     const Bytes a = frame(20, 0xa1), b = frame(300, 0xb2), c = frame(40, 0xc3);
-    Bytes glued = a;
-    glued.insert(glued.end(), b.begin(), b.end());
-    glued.insert(glued.end(), c.begin(), c.begin() + 10);
-    link.sessionSends(glued);
-    CHECK(fake::within(2000, [&]() { return link.phone.received().size() == 2; }));
-    usleep(50000);
-    CHECK(link.phone.received().size() == 2);
-    link.sessionSends(Bytes(c.begin() + 10, c.end()));
+    link.sessionSends(a);
+    link.sessionSends(b);
+    link.sessionSends(c);
     CHECK(fake::within(2000, [&]() { return link.phone.received().size() == 3; }));
     // A frame that fills its last packet is followed by an empty one; the others are not.
     link.sessionSends(frame(1024, 0xd4));
@@ -119,6 +114,14 @@ void slowSession() {
     link.sessionSends(frame(100, 0x11));
     CHECK(fake::within(2000, [&]() { return link.phone.received().size() == 1; }));
     CHECK(link.sessionReads(all.size()) == all && !link.bridge->finished());
+}
+
+void continuousReadsDoNotStarveWrites() {
+    Link link;
+    link.phone.set(&fake::Phone::emptyReads, true);
+    CHECK(fake::within(2000, [&]() { return link.phone.count(&fake::Phone::submissions) >= 5; }));
+    link.sessionSends(frame(100, 0x11));
+    CHECK(fake::within(2000, [&]() { return link.phone.received().size() == 1; }));
 }
 
 void checkDisconnected(Link& link) {
@@ -196,6 +199,15 @@ void sessionCloses() {
     CHECK(link.phone.count(&fake::Phone::releases) == 1);
 }
 
+void partialWriteRetiresLink() {
+    Link link;
+    link.phone.set(&fake::Phone::shortWrite, true);
+    link.sessionSends(frame(512, 0xab));
+    CHECK(link.sessionSeesEnd() && link.finished() && link.bridge->phoneLeft());
+    const auto writes = link.phone.received();
+    CHECK(writes.size() == 1 && writes[0].size() == 256);
+}
+
 // A phone that takes no data ends the bridge after 5 s, not before.
 void phoneTakesNothing() {
     Link link;
@@ -218,7 +230,7 @@ void stopped() {
     }
     fake::Phone phone;
     int fds[2];
-    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+    CHECK(socketpair(AF_UNIX, SOCK_SEQPACKET, 0, fds) == 0);
     delete new evo::UsbBridge(new fake::Device(phone), endpoints(), fds[0]);
     uint8_t byte;
     CHECK(recv(fds[1], &byte, 1, 0) == 0);
@@ -235,11 +247,13 @@ int main() {
     toThePhone();
     fromThePhone();
     slowSession();
+    continuousReadsDoNotStarveWrites();
     unplugBeforeSubmission();
     phoneUnplugged();
     phoneUnpluggedAfterData();
     readFailureIsNotDisappearance();
     sessionCloses();
+    partialWriteRetiresLink();
     stopped();
     phoneTakesNothing();
     fflush(stdout);

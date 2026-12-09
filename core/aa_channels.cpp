@@ -1,12 +1,14 @@
 // Copyright (c) 2026 Jiraiya43
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The session's message handlers, one per route of core/aa_protocol.hpp, grouped by channel.
+#include <algorithm>
 #include <cstdio>
 
 #include "aa_protocol.hpp"
 #include "aa_session.hpp"
 #include "crash_handler.hpp"
 #include "dhu_sdp.h"
+#include "pb.hpp"
 #include "sdr_builder.hpp"
 
 namespace aa {
@@ -105,11 +107,20 @@ bool AASession::dispatch(uint8_t channel, const Message& message) {
 bool AASession::onControl(uint16_t id, const Message& message) {
     switch (id) {
         case msg::kVersionResponse:
-            onVersion(message);
-            break;
+            return onVersion(message);
         case msg::kTlsHandshake:
             return onTlsHandshake(message);
         case msg::kDiscoveryRequest:
+            if (wired_) {
+                pb::FieldReader reader(bodyOf(message), bodySize(message));
+                pb::Field field;
+                while (reader.next(field)) {
+                }
+                if (reader.malformed()) {
+                    endReason_ = End::Discovery;
+                    return false;
+                }
+            }
             onDiscovery();
             break;
         case msg::kAudioFocusRequest:
@@ -125,11 +136,12 @@ bool AASession::onControl(uint16_t id, const Message& message) {
         }
         case msg::kByeByeRequest:
             onByeBye(message);
+            endReason_ = End::Goodbye;
             return false;
         case msg::kPingRequest:
             onPing(message);
             break;
-        case msg::kPingResponse:  // to our own ping: like any data, it already reset the silence
+        case msg::kPingResponse:
             if (pingAnswers_++ < kPingsLogged || pingAnswers_ % kPingsLogEvery == 0) {
                 printf("[AASession] >>> PingResponse %u to ours\n", pingAnswers_);
             }
@@ -143,26 +155,61 @@ bool AASession::onControl(uint16_t id, const Message& message) {
 
 // The phone answered our version request: TLS starts, the head unit speaking first. Once per session: another answer
 // would start TLS again, under the phone's own handshake or its established session.
-void AASession::onVersion(const Message& message) {
+bool AASession::onVersion(const Message& message) {
     if (message.size() < 8) {
-        return;
+        return true;
     }
     if (versionTaken_) {
         printf("[AASession] another VersionResponse from the phone: ignored, TLS goes on\n");
-        return;
+        return true;
+    }
+    const unsigned major = (message[2] << 8) | message[3];
+    const unsigned minor = (message[4] << 8) | message[5];
+    const unsigned status = (message[6] << 8) | message[7];
+    if (wired_) {
+        printf("[AASession] wired VersionResponse %u.%u, status %u\n", major, minor, status);
+        const bool validVersion = major > 0 && major < 0x8000 && minor < 0x8000;
+        const bool coversOpening = major > 6 || (major == 6 && minor >= 1);
+        const bool coversLegacy = major > 1 || (major == 1 && minor >= 2);
+        if (startup_ == Startup::Version && !wiredOpeningMinor_ && validVersion && coversLegacy && !coversOpening) {
+            openingReply_.assign(message.begin(), message.begin() + 8);
+            startup_ = Startup::FinalVersion;
+            return requestWiredVersion(1, major > 1 || minor >= 6 ? 6 : 2);
+        }
+        if (startup_ == Startup::FinalVersion &&
+            (coversOpening || std::equal(openingReply_.begin(), openingReply_.end(), message.begin()))) {
+            // A late opening reply has no request ID and cannot confirm the selected profile.
+            return true;
+        }
+        const bool lower = wiredOpeningMinor_ || startup_ == Startup::FinalVersion;
+        const bool compatible = lower ? major > 1 || (major == 1 && minor >= requestedMinor_) : coversOpening;
+        if (!validVersion || !compatible || status == 0xffff) {
+            endReason_ = End::Version;
+            return false;
+        }
+        startup_ = Startup::Tls;
+        stageSince_ = nowMs();
     }
     versionTaken_ = true;
-    printf("[AASession] >>> VersionResponse: Major=%u, Minor=%u, Status=%u\n", (message[2] << 8) | message[3],
-           (message[4] << 8) | message[5], (message[6] << 8) | message[7]);
+    printf("[AASession] >>> VersionResponse: Major=%u, Minor=%u, Status=%u\n", major, minor, status);
     std::vector<uint8_t> hello;
     if (tls_.start() && tls_.hello(hello)) {
-        sendPlain(channel::kControl, message::tlsHandshake(hello));
+        if (!sendPlain(channel::kControl, message::tlsHandshake(hello)) && wired_) {
+            return false;
+        }
         printf("[AASession] Sent TLS ClientHello with the head unit certificate.\n");
+    } else if (wired_) {
+        endReason_ = End::Tls;
+        return false;
     }
+    return true;
 }
 
 // False when the handshake failed for good: nothing can be sealed or decrypted any more, the session ends.
 bool AASession::onTlsHandshake(const Message& message) {
+    if (wired_ && startup_ != Startup::Tls) {
+        return true;
+    }
     if (message.size() < kMessageIdSize + 1) {
         printf("[AASession] Ignoring empty SSL handshake message.\n");
         return true;
@@ -181,6 +228,7 @@ bool AASession::onTlsHandshake(const Message& message) {
         printf("[AASession] Sent TLS Handshake response (%u bytes).\n", static_cast<unsigned>(answer.size()));
     }
     if (tls_.broken()) {
+        endReason_ = End::Tls;
         printf("[AASession] TLS handshake failed: session ends.\n");
         return false;
     }
@@ -188,7 +236,13 @@ bool AASession::onTlsHandshake(const Message& message) {
         // Full reassembly bound now that the peer finished TLS; AuthComplete goes in clear, as every head unit sends.
         assembler_.setMaxPending(frame::kMaxPending);
         printf("[AASession] >>> TLS Handshake Complete! Sending AuthCompleteNotification...\n");
-        sendPlain(channel::kControl, message::authComplete());
+        if (!sendPlain(channel::kControl, message::authComplete()) && wired_) {
+            return false;
+        }
+        if (wired_) {
+            startup_ = Startup::Discovery;
+            stageSince_ = nowMs();
+        }
         printf("[AASession] >>> Awaiting ServiceDiscoveryRequest from phone...\n");
     }
     return true;
@@ -198,15 +252,27 @@ bool AASession::onTlsHandshake(const Message& message) {
 // takes the phone's sound is asked here, once: the phone keeps what it is told for the whole session. So is the fuel
 // the car says it runs on.
 void AASession::onDiscovery() {
+    if (wired_ && startup_ != Startup::Discovery && startup_ != Startup::Running) {
+        return;
+    }
     printf("[AASession] >>> Received ServiceDiscoveryRequest from phone! Sending ServiceDiscoveryResponse...\n");
     audioOverAa_ = audioPath_ && audioPath_(audio_.user);
     FuelType carFuel = FuelType::kUnleaded;
     const bool fuelKnown = carFuel_.fn && carFuel_.fn(&carFuel, carFuel_.user);
+    // Keep the existing baseline service set for each negotiated profile; do not opt into newer optional extensions.
     const Message response = message::discoveryResponse(
         buildCarServiceDiscovery(kDhuSdpProtobuf, kDhuSdpProtobufLen, softwareVersion_, display_, carMake_, codedSide_,
                                  codedModel_, audioOverAa_, fuelKnown ? &carFuel : nullptr, inbox_.carSensorsGiven()));
     if (sendSealed(channel::kControl, response)) {
+        if (wired_) {
+            startup_ = Startup::Running;
+            wiredActivity_ = nowMs();
+            discoveryReady_ = true;
+        }
         printf("[AASession] >>> Sent ServiceDiscoveryResponse (%u bytes)\n", static_cast<unsigned>(response.size()));
+    } else if (wired_) {
+        endReason_ = End::Discovery;
+        sendBroken_ = true;
     }
 }
 
@@ -254,7 +320,11 @@ void AASession::onPing(const Message& message) {
     if (pings_++ < kPingsLogged || pings_ % kPingsLogEvery == 0) {
         printf("[AASession] >>> PingRequest %u, PingResponse sent\n", pings_);
     }
-    sendPlain(channel::kControl, message::pingResponse(message));  // in clear, whatever the request
+    if (wired_ && tls_.established()) {
+        sendSealed(channel::kControl, message::pingResponse(message));
+    } else {
+        sendPlain(channel::kControl, message::pingResponse(message));
+    }
 }
 
 // Sent by the phone on the channel it opens, and answered there.
