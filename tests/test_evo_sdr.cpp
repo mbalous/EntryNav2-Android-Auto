@@ -208,8 +208,16 @@ int main() {
     evo::trimDiscoverySensors(withGps);
     std::vector<uint64_t> carSensors;
     channels(withGps, carSensors);
-    CHECK(carSensors.size() == 3 && carSensors[0] == 1);
-    CHECK(evo::keptSensorTypes(true).size() == 3 && evo::keptSensorTypes(false).size() == 2);
+    // With the ring, the compass goes with the position, the template's own entry kept: declared before any heading,
+    // unavailable until the first one (core/car_heading.hpp).
+    CHECK(carSensors == std::vector<uint64_t>({1, 2, 10, 13}));
+    CHECK(evo::keptSensorTypes(true).size() == 4 && evo::keptSensorTypes(false).size() == 2);
+    std::vector<uint8_t> withCompass = orig;
+    aa::removeMediaChannel(withCompass);
+    CHECK(evo::trimDiscoverySensors(withCompass, 1u << 2) == 9);  // a heading given: the same, 13 in the template
+    channels(withCompass, carSensors);
+    CHECK(carSensors == std::vector<uint64_t>({1, 2, 10, 13}));
+    CHECK(evo::keptSensorTypes(true, 1u << 8) == std::vector<int>({1, 2, 8, 10, 13}));
     f = fopen(gpsFile, "wb");
     CHECK(f);
     fclose(f);  // unsupported layouts keep phone GPS
@@ -221,7 +229,7 @@ int main() {
     // since the template lacks it, each in ascending order among the others; any other bit of the mask ignored.
     const uint32_t car = (1u << 5) | (1u << 6) | (1u << 7) | (1u << 8) | (1u << 11);
     CHECK(evo::keptSensorTypes(false, car) == std::vector<int>({5, 6, 7, 8, 10, 11, 13}));
-    CHECK(evo::keptSensorTypes(true, car) == std::vector<int>({1, 5, 6, 7, 8, 10, 11, 13}));
+    CHECK(evo::keptSensorTypes(true, car) == std::vector<int>({1, 2, 5, 6, 7, 8, 10, 11, 13}));
     CHECK(evo::keptSensorTypes(false, (1u << 1) | (1u << 2) | (1u << 10) | (1u << 13) | (1u << 31)) ==
           evo::keptSensorTypes(false));
     CHECK(evo::keptSensorTypes(false, 1u << 8) == std::vector<int>({8, 10, 13}));
@@ -243,6 +251,11 @@ int main() {
     aa::removeMediaChannel(noCar);
     evo::trimDiscoverySensors(noCar, 0);
     CHECK(noCar == sdr);
+    // A heading given while the car's ring was there, which is gone since (the phone's GPS box ticked): no compass.
+    std::vector<uint8_t> compassNoRing = orig;
+    aa::removeMediaChannel(compassNoRing);
+    evo::trimDiscoverySensors(compassNoRing, 1u << 2);
+    CHECK(compassNoRing == sdr);
     // Adding: only what is missing, the rest of the sensor source kept as it was (its fuel types, its connector).
     std::vector<uint8_t> added = orig;
     CHECK(evo::addSdrSensors(added, std::vector<int>({11, 5})) == 1);
@@ -531,6 +544,30 @@ int main() {
     CHECK(aa::buildCarServiceDiscovery(kDhuSdpProtobuf, kDhuSdpProtobufLen, nullptr, same, nullptr,
                                        aa::DriverPosition::kLeft, nullptr, false, nullptr) == unversioned);
     puts("PASS fuel: the car's engine type told to the phone, electric as 10");
+    // This installation's vehicle id (platform/vehicle_id.hpp), in place of the shared one at the top level (field 5)
+    // and in the head unit info (17, its field 4); nothing else moves. None given: the shared one, the bytes of before.
+    const std::string sharedId = "3b9e7d52-1c4f-4a8e-b6d0-5f2a9c81e4b3";
+    const std::string ownId = "00010203-0405-4607-8809-0a0b0c0d0e0f";
+    const std::vector<uint8_t> ownBytes(ownId.begin(), ownId.end());
+    const std::vector<uint8_t> owned =
+        aa::buildCarServiceDiscovery(kDhuSdpProtobuf, kDhuSdpProtobufLen, nullptr, same, nullptr,
+                                     aa::DriverPosition::kLeft, nullptr, false, nullptr, 0, ownId.c_str());
+    std::vector<uint8_t> headUnit, told;
+    CHECK(sub(owned, 5, told) && told == ownBytes);
+    CHECK(sub(owned, 17, headUnit) && sub(headUnit, 4, told) && told == ownBytes);
+    std::string ownedText(owned.begin(), owned.end());
+    CHECK(ownedText.find(sharedId) == std::string::npos && plain.find(ownId) == std::string::npos);
+    size_t swapped = 0;
+    for (size_t at = ownedText.find(ownId); at != std::string::npos; at = ownedText.find(ownId, at + 1)) {
+        ownedText.replace(at, ownId.size(), sharedId);
+        ++swapped;
+    }
+    CHECK(swapped == 2 && ownedText == plain);
+    CHECK(aa::buildCarServiceDiscovery(kDhuSdpProtobuf, kDhuSdpProtobufLen, nullptr, same, nullptr,
+                                       aa::DriverPosition::kLeft, nullptr, false, nullptr, 0, nullptr) == unversioned);
+    CHECK(aa::buildCarServiceDiscovery(kDhuSdpProtobuf, kDhuSdpProtobufLen, nullptr, same, nullptr,
+                                       aa::DriverPosition::kLeft, nullptr, false, nullptr, 0, "") == unversioned);
+    puts("PASS vehicle id: this installation's own, at the top level and for the head unit; the shared one without");
     // BMW's factory navigation as CarPlay reads the car's coding (nav_coding.hpp): "coding/NAVIGATION", byte 9's low
     // nibble; 1, 2, 4, 6, 7 and 9 are a car with it.
     uint8_t block[100];

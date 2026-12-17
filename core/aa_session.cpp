@@ -45,6 +45,7 @@ const unsigned kFramesLoggedFirst = 40;  // per channel, then one frame in kFram
 const unsigned kFramesLoggedEvery = 300;
 const unsigned kKeysLogged = 200;  // evo_knob logs every key anyway
 const unsigned kMovesLogged = 40;
+const unsigned kCompassLogged = 20;  // its changes
 const unsigned kMicrophoneLogEvery = 250;
 // Encrypted frames in a row that give nothing to read without breaking TLS: bytes of a record that never completes (a
 // part lost on the way). The session ends rather than wait for the silence limit with a frozen picture. A record that
@@ -83,6 +84,7 @@ AASession::AASession()
       carMake_(nullptr),
       codedSide_(DriverPosition::kLeft),
       codedModel_(nullptr),
+      vehicleId_(nullptr),
       audioPath_(nullptr),
       audioTaken_(nullptr),
       longestSilenceMs_(0),
@@ -271,10 +273,12 @@ void AASession::closeSocket() {
 }
 
 void AASession::resetCounters() {
-    keysLogged_ = movesLogged_ = navigationLogged_ = pings_ = pingsAsked_ = pingAnswers_ = 0;
+    keysLogged_ = movesLogged_ = navigationLogged_ = compassLogged_ = pings_ = pingsAsked_ = pingAnswers_ = 0;
     playbackState_ = kNoField;
     metadata_ = MediaMetadata();
     metadataRead_ = metadataRefused_ = false;
+    trackJump_.reset();
+    trackJumpsLogged_ = 0;
     memset(framesSeen_, 0, sizeof(framesSeen_));
     plainAfterTls_ = refusedBeforeTls_ = plainKindCount_ = 0;
     plainKindsFull_ = false;
@@ -973,6 +977,9 @@ void AASession::sendCarInput() {
         if (!sent) {
             return;
         }
+        if (!key.rotary) {
+            trackJump_.key(key.keycode, key.down, nowMs());
+        }
     }
     for (size_t i = 0; i < batch.touches.size(); ++i) {
         const TouchEventOut& touch = batch.touches[i];
@@ -1003,11 +1010,18 @@ bool AASession::sendLocation() {
     return true;
 }
 
+// The compass goes and comes back at each start from a stop (no course yet): its changes are logged, a few only.
 bool AASession::sendCarSensors() {
     const std::vector<std::vector<uint8_t>> messages = inbox_.takeCarSensors();
     for (size_t i = 0; i < messages.size(); ++i) {
         if (!sendSealed(channel::kSensors, messages[i])) {
             return false;
+        }
+        const bool back = messages[i] == sensorState(sensor::kCompass, true);
+        if ((back || messages[i] == sensorState(sensor::kCompass, false)) && compassLogged_ < kCompassLogged) {
+            ++compassLogged_;
+            printf("[AASession] car heading (compass) %s\n",
+                   back ? "back" : "unavailable: no fix, or no course driving forward since the car last moved");
         }
     }
     return true;

@@ -24,11 +24,14 @@
 #include "evo_bmw_guidance.hpp"
 #include "kombi_nav.hpp"
 #include "evo_gps.hpp"
+#include "idrive_language.hpp"
+#include "car_heading.hpp"
 #include "service_app.hpp"
 #include "service_contract.hpp"
 #include "aa_session.hpp"
 #include "tcp_server.hpp"
 #include "usb_accessory.hpp"
+#include "vehicle_id.hpp"
 #include "crash_handler.hpp"
 #include <atomic>
 #include <csignal>
@@ -195,6 +198,25 @@ void readCarSeries(char* out) {
         ELOG("Main", "series not read from %s: the phone is told iDrive", evo::contract::kSeriesFile);
     }
 }
+// iDrive's language as the iDrive app last read it (idrive_language.hpp), for the roundabout exit on the cluster. Read
+// once the control channel is up: a change after that comes as a message, which the file never replaces. Without the
+// file (an older app, or no language given yet), the exit is in English until the app gives one.
+void readIdriveLanguage() {
+    int language = aa::kLanguageUnknown;
+    FILE* f = fopen(evo::contract::kLanguageFile, "re");
+    char line[24] = {0};
+    const bool read = f && fgets(line, sizeof(line), f) && aa::parseLanguage(line, language);
+    if (f) {
+        fclose(f);
+    }
+    if (read) {
+        evo::ServiceApp::applyLanguage(language, true);
+    } else {
+        ELOG("Main",
+             "iDrive language not read from %s: the cluster's roundabout exit in English until the app gives it",
+             evo::contract::kLanguageFile);
+    }
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -341,6 +363,10 @@ int main(int argc, char** argv) {
     static char series[6];  // kept for the session's whole life
     readCarSeries(series);
     app.session.setCodedModel(series[0] ? series : nullptr);
+    // This installation's own id for the phone, drawn at the first start and kept; none kept, the shared one.
+    static char vehicleId[evo::kVehicleIdSize];  // kept for the session's whole life
+    const bool ownId = evo::loadVehicleId(evo::contract::kVehicleIdFile, vehicleId) != evo::VehicleIdOrigin::kNone;
+    app.session.setVehicleId(ownId ? vehicleId : nullptr);
     app.usbPort = usbPort ? usbPort : "";
     app.session.setTouchForwarding(input == evo::INPUT_FORWARD);
     app.session.setCarFuel(evo::CarVehicle::fuelQuery, &app.vehicle);  // its engine type
@@ -399,6 +425,8 @@ int main(int argc, char** argv) {
     evo::CarGpsFeed gpsFeed;
     gpsFeed.keepLogs(logsKept);  // the wheel speed's changes, one line each
     gpsFeed.logSource(evo::codedNavigationVariant());
+    aa::HeadingHold heading;  // the compass: the course of those fixes, kept while the car stands still
+    bool headingNoted = false;
     app.session.postCarLocation(carGps.poll(aa::locationClockMs()));
     if (!usb && !app.server.start()) {
         return 1;
@@ -432,6 +460,7 @@ int main(int argc, char** argv) {
         !control.start(evo::contract::kControlName, evo::contract::kStateFile, evo::ServiceApp::command, &app)) {
         return 1;
     }
+    readIdriveLanguage();  // after the control channel: a change from now on comes as "language <n>"
     if (usb) {
         ELOG("Main", "AA_SERVICE_READY: waiting for an Android phone on %s%s", usbPort ? "USB port " : "a USB port",
              usbPort ? usbPort : "");
@@ -524,8 +553,14 @@ int main(int argc, char** argv) {
         if (limitSeconds && evo::monoMs() - startedMs >= limitSeconds * 1000) {
             break;
         }
-        app.session.postCarLocation(gpsFeed.next(carGps, app.vehicle.wheelSpeed()));
-        app.session.postCarReadings(app.vehicle.readings());  // nothing known without the controller reader
+        const aa::CarLocation fix = gpsFeed.next(carGps, app.vehicle.wheelSpeed());
+        app.session.postCarLocation(fix);
+        // Nothing known without the controller reader, the compass included: it needs the gear.
+        app.session.postCarReadings(heading.apply(fix, gpsFeed.holding(), app.vehicle.readings()));
+        if (heading.known() && !headingNoted) {
+            headingNoted = true;
+            ELOG("GPS", "compass: the car's heading known (its course driving forward, kept while it stands still)");
+        }
         const evo::ServiceApp::Turn turn = app.turn(service);
         failed = turn.failed;
         // Inputs reach the phone only while its picture covers the screen; otherwise they stay with iDrive.
@@ -561,10 +596,12 @@ int main(int argc, char** argv) {
                 app.video.takeFrameGaps();
             } else if (nowMs - paceMs >= 10000) {
                 const evo::FrameGapStats gaps = app.video.takeFrameGaps();
-                // With the sound box, the music's acks the car gave before playing it (core/played_acks.hpp).
-                char music[48] = "";
+                // With the sound box, the music's acks the car gave before playing it (core/played_acks.hpp), and the
+                // times its output ran dry while it played (evo_audio_out.hpp).
+                char music[64] = "";
                 if (phoneAudio) {
-                    snprintf(music, sizeof(music), "; music: %u acked by force", app.session.takeForcedAcks());
+                    snprintf(music, sizeof(music), "; music: %u acked by force, %u cut(s)",
+                             app.session.takeForcedAcks(), app.carAudio.takeMusicCuts());
                 }
                 ELOG("Session",
                      "in %u s: the phone's longest silence %u ms; video: %u frames, %u within %u ms of the previous "

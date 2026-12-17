@@ -2421,6 +2421,83 @@ std::string carReadings() {
     return verdict;
 }
 
+// The car's heading as COMPASS (core/car_heading.hpp), out of the golden: started before any heading, a transient
+// error; then OK and the heading, again at each new fix even unchanged, never twice for one fix; a transient error once
+// it is forgotten; handed to the platform's trim at the next discovery (which declares the compass with the car's GNSS
+// ring, heading or not: platform/evo_sdr_sensors.cpp). An empty verdict: passed.
+std::string carCompassTold(Link& link, std::vector<std::string>& log) {
+    Phone phone(link.phoneFd, log);
+    phone.handshake();
+    phone.discover();
+    size_t from = log.size();
+    phone.send(1, kSealed, bytes({0x80, 0x01, 0x08, 0x02}));  // COMPASS
+    phone.settle();
+    std::string trail = sensorTrail(log, from);
+    if (trail != "8002 0800|8004 08021002") {
+        return "compass started without a heading: " + trail;
+    }
+    struct Step {
+        const char* what;
+        bool hasHeading;
+        uint64_t fixMs;
+        const char* expected;
+    };
+    const Step steps[] = {
+        {"a heading", true, 1000, "8004 08021001|8003 120608d0e4ab8101"},
+        {"the same fix", true, 1000, ""},
+        {"the next fix, unchanged", true, 2000, "8003 120608d0e4ab8101"},
+        {"forgotten", false, 3000, "8004 08021002"},
+        {"still none", false, 4000, ""},
+    };
+    for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); ++i) {
+        aa::CarReadings r;
+        r.hasHeading = steps[i].hasHeading;
+        r.headingDeg = 271.25;
+        r.headingFixMs = steps[i].fixMs;
+        from = log.size();
+        link.session.postCarReadings(r);
+        phone.settle();
+        trail = sensorTrail(log, from);
+        if (trail != steps[i].expected) {
+            return std::string(steps[i].what) + ": '" + trail + "' instead of '" + steps[i].expected + "'";
+        }
+    }
+    phone.leave();
+    if (!waitEnded(link.session)) {
+        return "the first phone's session did not end";
+    }
+    int fds[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0 || !link.session.start(fds[0])) {
+        return "second connection";
+    }
+    Phone next(fds[1], log);
+    next.handshake();
+    next.discover();
+    std::string verdict;
+    if (g_trims != 2 || g_trimSensors != (1u << aa::sensor::kCompass)) {
+        verdict = format("second discovery: the trim called %d times, with 0x%x", g_trims, g_trimSensors);
+    }
+    next.leave();
+    if (!waitEnded(link.session) && verdict.empty()) {
+        verdict = "the second phone's session did not end";
+    }
+    close(fds[1]);
+    return verdict;
+}
+std::string carCompass() {
+    g_trims = 0;
+    g_trimSensors = 0;
+    aa::setDiscoveryTrim(recordTrim);
+    std::vector<std::string> log;
+    std::string verdict;
+    {
+        Link link;
+        verdict = carCompassTold(link, log);
+    }
+    aa::setDiscoveryTrim(nullptr);
+    return verdict;
+}
+
 // Sound through Android Auto, the music acked as the car plays it (core/played_acks.hpp). With the output's counts
 // (CarAudio::takenQuery), the music's setup gives the phone the wider window; a message of channel 9 is acked once its
 // end is within the lead of what the output took (here 16 bytes: 40 bytes a second), or a second after it came; what
@@ -2619,6 +2696,70 @@ unsigned occurrences(const std::string& text, const char* what) {
         ++n;
     }
     return n;
+}
+
+// #298 as the session sees it: the controller's centre push sent to the phone (key 23, down then up 140 ms later),
+// then the phone's music back to the track before and back from 95 s to 0 s, 380 ms after the press. The session's log
+// tells both with that key (core/track_jump.hpp); a track change with no key before it, or one more than 3 s after
+// the press, is not told. On the test's clock. Kept out of the golden. An empty verdict: passed.
+Bytes playbackMessage(uint32_t state, uint32_t seconds) {
+    Bytes body;
+    aa::pb::appendUint(body, 1, state);
+    aa::pb::appendString(body, 2, "Player");
+    aa::pb::appendUint(body, 3, seconds);
+    return bytes({0x80, 0x01}) + body;
+}
+std::string trackJumpAfterKey() {
+    const uint32_t kCenter = 23;  // KEYCODE_DPAD_CENTER, the controller's push
+    std::vector<std::string> log;
+    fake::SessionClock clock;
+    Link link(true, &clock);
+    Phone phone(link.phoneFd, log);
+    phone.handshake();
+    phone.discover();
+    phone.send(7, kSealed, bytes({0x80, 0x02}));                            // the input bound
+    phone.send(12, kSealedCtl, bytes({0x00, 0x07, 0x08, 0x00, 0x10, 12}));  // the media status channel opened
+    PrintedLines printed;
+    phone.send(12, kSealed, trackMessage("T1", "A1", "B1"));
+    phone.send(12, kSealed, playbackMessage(2, 94));
+    phone.send(12, kSealed, trackMessage("T2", "A1", "B1"));  // the next track by itself, no key: not told
+    phone.send(12, kSealed, playbackMessage(2, 95));
+    phone.settle();
+    link.session.postKeyEvent(kCenter, true);
+    phone.settle();
+    clock.advance(140);
+    link.session.postKeyEvent(kCenter, false);
+    phone.settle();
+    clock.advance(240);
+    phone.send(12, kSealed, trackMessage("T1", "A1", "B1"));
+    phone.send(12, kSealed, playbackMessage(2, 0));
+    phone.settle();
+    for (int i = 0; i < 3; ++i) {  // past 3 s, a second at a time so that the phone is never silent for long
+        clock.advance(1000);
+        phone.settle();
+    }
+    phone.send(12, kSealed, trackMessage("T3", "A1", "B1"));
+    phone.send(12, kSealed, playbackMessage(2, 0));
+    phone.settle();
+    const std::string text = printed.text();
+    phone.leave();
+    if (!waitEnded(link.session)) {
+        return "the session did not end";
+    }
+    const char* const want[] = {
+        "[AASession] media status ch12: the phone's music went back to the track before, 380 ms after the car pressed "
+        "key 23 for it (released after 140 ms)\n",
+        "[AASession] media status ch12: the phone's music went back in its track from 95 s to 0 s, 380 ms after the "
+        "car pressed key 23 for it (released after 140 ms)\n"};
+    for (size_t i = 0; i < 2; ++i) {
+        if (occurrences(text, want[i]) != 1) {
+            return std::string("not told once: ") + want[i];
+        }
+    }
+    if (occurrences(text, "the phone's music") != 2) {
+        return format("%u lines about the phone's music, want 2", occurrences(text, "the phone's music"));
+    }
+    return std::string();
 }
 
 std::string carGuidance() {
@@ -2970,7 +3111,11 @@ int main(int argc, char** argv) {
     takeEvents();
     const std::string tracks = writing ? std::string() : trackDetailsSession();
     takeEvents();
+    const std::string jumps = writing ? std::string() : trackJumpAfterKey();
+    takeEvents();
     const std::string readings = writing ? std::string() : carReadings();
+    takeEvents();
+    const std::string compass = writing ? std::string() : carCompass();
     takeEvents();
     const bool oversized = writing || streamVideo(2);
     fflush(stdout);
@@ -3099,6 +3244,13 @@ int main(int argc, char** argv) {
     }
     puts(
         "PASS session, the track's details: handed over when they change, none from a bad message, again each session");
+    if (!jumps.empty()) {
+        printf("FAIL session, the music's jump after a key: %s\n", jumps.c_str());
+        return 1;
+    }
+    puts(
+        "PASS session, the music's jump after a key (#298): back to the track before and back in its track told with "
+        "the centre push, nothing without a key or past 3 s");
     if (!readings.empty()) {
         printf("FAIL session, the car's readings: %s\n", readings.c_str());
         return 1;
@@ -3106,6 +3258,13 @@ int main(int argc, char** argv) {
     puts(
         "PASS session, the car's readings: declared once given, each started sensor its value at once, a change only, "
         "a transient error while none, OK once back, the latest to the next phone");
+    if (!compass.empty()) {
+        printf("FAIL session, the car's heading: %s\n", compass.c_str());
+        return 1;
+    }
+    puts(
+        "PASS session, the car's heading: a transient error before any, OK then the heading at each new fix, never "
+        "twice for one fix, a transient error once forgotten, handed to the next discovery");
     if (!musicAcks.empty()) {
         printf("FAIL session, music acked as played: %s\n", musicAcks.c_str());
         return 1;

@@ -274,20 +274,35 @@ void missingUsbfsNode() {
     CHECK(phone.count(&fake::Phone::resets) == 0 && phone.count(&fake::Phone::started) == 0);
 }
 
-void boundedProbe(unsigned failures, bool succeeds) {
+void boundedProbe(int reply, unsigned failures, bool succeeds) {
     fake::Bus bus;
     fake::Phone phone;
-    phone.probeFailures = failures;
+    phone.failProbes(failures, reply);
     phones = {&phone};
     phone.plug(bus, "1-1");
     Run run(bus);
     if (succeeds) {
         run.waitHanded(1);
     } else {
-        run.waitTurns(10);
-        CHECK(run.host.handed == 0);
+        CHECK(fake::within(2000, [&]() { return phone.count(&fake::Phone::protocolAsked) == 4; }));
+        run.waitTurns(2);
+        CHECK(phone.count(&fake::Phone::resets) == 0 && run.host.handed == 0);
     }
     CHECK(phone.count(&fake::Phone::protocolAsked) == 4 && phone.count(&fake::Phone::started) == (succeeds ? 1 : 0));
+}
+
+void rejectedProbe(bool stalled) {
+    fake::Bus bus;
+    fake::Phone phone;
+    phone.android = !stalled;
+    phone.protocolVersion = 0;
+    phones = {&phone};
+    phone.plug(bus, "1-1");
+    Run run(bus);
+    CHECK(fake::within(2000, [&]() { return phone.count(&fake::Phone::protocolAsked) == 1; }));
+    run.waitTurns(2);
+    CHECK(phone.count(&fake::Phone::protocolAsked) == 1 && phone.count(&fake::Phone::started) == 0);
+    CHECK(phone.count(&fake::Phone::resets) == 0 && run.host.handed == 0);
 }
 
 void ambiguousSelection(bool selected) {
@@ -495,8 +510,13 @@ int main() {
     claimPermissionFailure();
     delayedAccessoryEndpoints();
     missingUsbfsNode();
-    boundedProbe(3, true);
-    boundedProbe(10, false);
+    boundedProbe(-ETIMEDOUT, 3, true);
+    boundedProbe(0, 3, true);
+    boundedProbe(1, 3, true);
+    boundedProbe(-ETIMEDOUT, 10, false);
+    boundedProbe(1, 10, false);
+    rejectedProbe(true);
+    rejectedProbe(false);
     ambiguousSelection(false);
     ambiguousSelection(true);
     neverSwitches();

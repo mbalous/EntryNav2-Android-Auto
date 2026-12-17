@@ -82,10 +82,12 @@ $(eval $(call host-test,evo-ilm,platform/evo_ilm.cpp platform/evo_process.cpp))
 $(eval $(call host-test,video-presentation,platform/evo_video.cpp))
 $(eval $(call host-test,evo-input,platform/evo_touch.cpp platform/evo_knob.cpp platform/vmost_client.cpp,,-ldl))
 $(eval $(call host-test,car-vehicle,platform/car_vehicle.cpp platform/vmost_client.cpp,,-ldl))
+$(eval $(call host-test,vehicle-id,platform/vehicle_id.cpp))
 $(eval $(call host-test,car-sensors,core/car_inbox.cpp))
 $(eval $(call host-test,evo-control,platform/evo_control.cpp))
 $(eval $(call host-test,peek-timing,platform/peek_timing.cpp))
 $(eval $(call host-test,volume-state))
+$(eval $(call host-test,preflight-wait))
 $(eval $(call host-test,sdr-g20,core/sdr_builder.cpp platform/evo_sdr_sensors.cpp,core))
 $(eval $(call host-test,evo-sdr,core/sdr_builder.cpp platform/evo_sdr_sensors.cpp,core))
 $(eval $(call host-test,evo-wlan,platform/evo_wlan.cpp platform/vmost_client.cpp,,-ldl))
@@ -100,7 +102,7 @@ $(eval $(call host-test,spawn-attr))
 $(eval $(call host-test,popup-peek))
 $(eval $(call host-test,hold-machine,hmiapp/hold_machine.cpp))
 $(eval $(call host-test,child-reaper))
-$(eval $(call host-test,idrive-touch,hmiapp/idrive_touch.cpp))
+$(eval $(call host-test,idrive-touch,hmiapp/idrive_touch.cpp hmiapp/hold_machine.cpp))
 $(eval $(call host-test,vtable-check))
 $(eval $(call host-test,skip-hook))
 $(eval $(call host-test,voice-key))
@@ -171,7 +173,7 @@ HOST_UNITS = evo-elf evo-input evo-control peek-timing volume-state volume-pill 
              hold-machine child-reaper idrive-touch vtable-check posted-task pending-restart guard-file \
              phone-audio-recall log-profile kept-log log-copy update-package update-install update-flow pb aa-messages \
              tcp-server wifi-link wireless-phone wireless-listen crash-handler fd-hygiene security-fs evo-reboot \
-             car-vehicle car-sensors audio-routes skip-hook voice-key
+             car-vehicle vehicle-id car-sensors audio-routes skip-hook voice-key preflight-wait
 HOST_ONLY_UNITS = spp-snapshot supervisor evo-ilm video-presentation evo-wlan evo-mic no-inherit carplay-source \
                   media-metadata car-audio rate-converter
 HOST_KOMBI_UNITS = kombi-phone kombi-display kombi-graph kombi-guide kombi-client kombi-nav kombi-golden kombi-most \
@@ -202,7 +204,8 @@ test-gps-host: run-host-evo-gps
 test-capture-host: run-host-evo-capture
 test-touch-live: run-host-evo-touch-live
 
-.PHONY: run-host-idrive-lookups run-host-update-release run-host-docs run-host-make-db run-host-verify-repo run-host-rhmi-ids
+.PHONY: run-host-idrive-lookups run-host-update-release run-host-docs run-host-make-db run-host-verify-repo \
+        run-host-rhmi-ids run-host-languages run-host-toolchain
 run-host-idrive-lookups:
 	python3 tests/test_idrive_lookups.py
 run-host-update-release: $(call host-bin,update-package)
@@ -215,10 +218,15 @@ run-host-verify-repo:
 	python3 tests/test_verify_repo.py
 run-host-rhmi-ids:
 	python3 tests/test_rhmi_ids.py
+run-host-languages:
+	python3 tests/test_languages.py
+run-host-toolchain:
+	python3 tests/test_toolchain.py
 
 test-host: test-parsers test-spp-host test-kombi-host test-gps-host test-capture-host test-usb-host test-media-host \
            test-frame-host test-session-host $(addprefix run-host-,$(HOST_UNITS) $(HOST_ONLY_UNITS)) \
-           run-host-idrive-lookups run-host-update-release run-host-docs run-host-make-db run-host-verify-repo run-host-rhmi-ids
+           run-host-idrive-lookups run-host-update-release run-host-docs run-host-make-db run-host-verify-repo \
+           run-host-rhmi-ids run-host-languages run-host-toolchain
 
 # Non-PIE test binaries avoid GCC ASan startup collisions without disabling ASLR.
 test-host-sanitizers:

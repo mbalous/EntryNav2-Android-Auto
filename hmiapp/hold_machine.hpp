@@ -23,6 +23,18 @@
 //   state under it a second later, closes it and sends "show". Should iDrive refuse even that, Android Auto
 //   is on screen without the hold: the touchscreen is the phone's, the knob also reaches the iDrive screen
 //   underneath, and our menu is asked for once a second until it opens (event 52 then).
+//   Our popup cannot pass every iDrive popup. iDrive gives an app's popup activity type 10, 11, 12 or 15 (priority 10
+//   in EntryAad.xml is type 10, CAbstractPopupHmiState::openPopup), and its table (CHmiPopupService::ms_priority)
+//   puts none of them above its own types 0, 1, 3, 4, 6 and 13. Read in HmiMain3D, not traced on a car: started on
+//   the Media/Radio list (where the app's entry is, so where iDrive starts after it was switched off on our pages)
+//   with the last audio source not there yet, iDrive opens "source not available" over that list (state 1491, type
+//   1, no timeout: CEntBestStateService::handleBestState), and the screen it reports stays the list. On the
+//   reference car a phone's arrival was refused 31 times out of 36 on that list and once out of 24 on the main
+//   menu, the request under our popup failed 34 times out of 35, and the refusals ended when the driver moved iDrive.
+// - Shown without the hold, Android Auto steps aside for the camera or park assist: iDrive still refuses our pages
+//   when the picture comes back (12 times out of 12 on that car), so our menu is asked for once a second again,
+//   without our popup and the other tries. With the blank state shown before them, iDrive gives it the focus back
+//   by itself (19 times out of 20).
 // - Our own popup is never left open for anything else: closed as soon as the blank state shows or has the focus, our
 //   menu has the focus, Android Auto is asked to the front, a call or the camera comes up (opened again once they are
 //   gone), and never taken for an iDrive popup over the blank state.
@@ -33,7 +45,8 @@
 // - Focus given back to the blank state: the hold worked, its tries start over (a focus lost and given back without
 //   "visible" used them up for good, and the next BACK left the menu under Android Auto).
 // - iDrive popup: the blank state stays visible but loses the focus. Android Auto steps aside for it ("popup 1", then
-//   "popup 0" when it closes, hmiapp/popup_peek.hpp) however long it stays, and no event 52 is fired over it.
+//   "popup 0" when it closes, hmiapp/popup_peek.hpp), and no event 52 is fired over it however long it stays. The
+//   service brings the picture back by itself after kPopupShowMs (platform/peek_timing.hpp) over a popup still open.
 // - Driving mode change: iDrive keeps its own display over the blank state. Its focus loss is not fought for 15 s, then
 //   event 52 every two polls without focus.
 // - Hard key (MENU, MEDIA, NAV, COM, MAP, OPTION): iDrive left the blank state. Confirmed on a second poll within 3 s,
@@ -63,9 +76,17 @@
 //   "pdc 1" hides the picture, "pdc 0" when it ends brings it back. It stays on a while after reverse: the
 //   driver choosing Android Auto meanwhile (Open row, entry button) keeps it until park assist changes (#26). So
 //   does its view closing out of reverse (BACK, or by itself): iDrive gives the focus back to the blank state (#88).
+//   Park assist ending out of reverse ends the wait after reverse too: the gear held back goes at once (#393).
 // - Phone call: iDrive's call screen is not fought; when the call ends, event 52 within 10 s.
 // - Service (re)started, or phone connected: it is told the call, the gear and park assist again (started in
 //   reverse, Android Auto would come up over the camera).
+// - Android Auto's picture on top (pictureOnTop): the service says it is on screen (the reverse gear and park assist
+//   already left out) and the machine does not keep it aside for an iDrive popup. The service shows its picture by
+//   the same messages (platform/service_app.cpp, Turn::shown), and on the units that share the touchscreen's port it
+//   gives the port back to iDrive when it does not (platform/main.cpp). On the units that keep the port, the app
+//   switches iDrive's touch with it (hmiapp/idrive_touch.hpp): HoldIo::pictureBack comes before every message that may
+//   bring the picture back ("show", "popup 0", the gear out of reverse, "pdc 0"), and before the service's limit for a
+//   popup, so that iDrive's touch is off before the picture shows.
 //
 // Pure: no BMW call, no file, no clock. Events and the time come in; iDrive events, control messages and log lines go
 // out through HoldIo. Every time is in seconds since the head unit started (hmiapp/mono_clock.hpp), never the date:
@@ -76,6 +97,7 @@
 
 #include <stdint.h>
 
+#include "../platform/peek_timing.hpp"
 #include "popup_peek.hpp"
 #include "service_state.hpp"
 
@@ -108,6 +130,9 @@ public:
     virtual bool appKeyAge(long* seconds) = 0;
     virtual void removeAppKey() = 0;
     virtual bool hardKeyAge(long* seconds) = 0;  // the same for the file of the last key left to iDrive
+    // Android Auto's picture may come back on screen: told just before the message that can bring it back, and only
+    // when nothing the machine knows of keeps it aside (pictureKeptAside).
+    virtual void pictureBack() = 0;
 
 protected:
     // Never deleted through this interface: no virtual destructor, so the app's instance has nothing to run at exit
@@ -123,10 +148,14 @@ public:
     static const int kAppKeyS = 2;           // an app key file this recent means NAV / MEDIA / COM was just pressed
     static const int kCallEndS = 10;         // a call that ended this recently takes iDrive back to the blank state
     static const int kCameraWaitS = 15;      // fall back if iDrive never restores focus to our blank state
+    static const int kRefusedGraceS = 3;     // a picture back this soon after the camera comes back from the camera
     static const long kMenuRefireMs = 300;   // our menu's focus fires event 52 at most this often
     static const int kHardKeyS = 6;          // a key left to iDrive this recently explains iDrive's radio page
     static const int kRadioBacksMax = 4;     // radio pages won back per window; past that, the hard key step aside
     static const int kRadioWindowS = 10;
+    // An iDrive popup still open this long: the service is about to bring the picture back over it (kPopupShowMs),
+    // and the machine no longer keeps it aside. A few seconds early, polls being a second apart at best.
+    static const int kPopupAsideS = static_cast<int>(kPopupShowMs / 1000) - 5;
 
     explicit HoldMachine(HoldIo& io);
 
@@ -162,6 +191,15 @@ public:
     bool parkAssistOwns() const { return pdc_ == kParkAssistOn && !parkDismissed_; }
     // The reverse camera or the park assist view is up: nothing is done over it.
     bool cameraWins() const { return gear_ == kReverseGear || gearPending_ || parkAssistOwns(); }
+    // Android Auto's picture is aside for an iDrive popup over the blank state ("popup 1" sent), until "popup 0" or
+    // kPopupAsideS.
+    bool popupAside() const { return popup_.active() && !popupLapsed_; }
+    // The service was told to keep Android Auto's picture aside for one of iDrive's screens over the blank state: the
+    // camera or park assist's view ("gear 2", "pdc 1"), or a popup ("popup 1").
+    bool pictureKeptAside() const { return cameraWins() || popupAside(); }
+    // Android Auto's picture covers the screen as far as the app knows: the service says it is on screen (its state
+    // just read) and nothing above keeps it aside.
+    bool pictureOnTop(const ServiceState& service) const { return service.onScreen() && !pictureKeptAside(); }
 
 private:
     void fireHold(const char* why, long now);
@@ -174,7 +212,8 @@ private:
     void backFromOptionPanel();
     void flushGear(const char* why);
     void leaveParkAssist(const char* why);
-    void updatePopupPeek(bool covered, long now);
+    void updatePopupPeek(bool covered, bool overlay, long now);
+    void letPictureBack();
     void beginWait(long now);
     void askWithoutHold(long now);
     void bringIdrive(const ServiceState& service, long now);
@@ -182,6 +221,8 @@ private:
 
     HoldIo& io_;
     PopupPeek popup_;
+    long popupSince_;   // when "popup 1" was sent
+    bool popupLapsed_;  // that popup is still open after kPopupAsideS
 
     // iDrive's focus
     bool menuFocused_;  // our menu (state 10) or its Help page (12) has the focus
@@ -212,6 +253,9 @@ private:
     long waitSince_;   // when the wait began (a call or the reverse gear start it again)
     long askedAt_;     // last event 51 fired for it, 0: none yet
     int asks_;         // events 51 fired for it
+    // iDrive was refusing our pages when Android Auto stepped aside for the camera or park assist: the last poll that
+    // saw them on, 0: it was not
+    long refusedAside_;
 
     // The car
     bool inCall_;

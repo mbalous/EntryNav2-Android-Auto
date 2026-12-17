@@ -13,10 +13,15 @@
 #include "evo_ap.hpp"
 #include "evo_log.hpp"
 #include "evo_spp_snapshot.hpp"
+#include "idrive_language.hpp"
 #include "service_contract.hpp"
 #include "spp_advertisement.hpp"
 
 namespace evo {
+
+namespace {
+const unsigned kLanguageChangesLogged = 8;  // iDrive's language: lines per run
+}  // namespace
 
 ServiceApp::ServiceApp(uint16_t p, bool v, std::atomic<int>* quit)
     : knob(nullptr),
@@ -241,12 +246,16 @@ void ServiceApp::volumeEvent(unsigned steps, void* user) {
 
 // Volume level from the car (vMOST thread): the pill over Android Auto, which stays opaque. Only a change, or a level
 // right after a volume key, shows; another source's level only during a call, as the call's volume (volume_state.hpp).
+// The first one, the car's answer at the start, shows nothing but makes the pill take the first key's place.
 void ServiceApp::volumeLevel(const VolumeLevel& level, void* user) {
     ServiceApp* a = static_cast<ServiceApp*>(user);
     pthread_mutex_lock(&a->mu);
     const bool first = !a->peek.levelSeen();
     const bool ready = a->pill.ready();
     const VolumeState::Shown shown = a->volume.level(level, monoMs());
+    if (a->volume.known()) {
+        a->peek.levelKnown();
+    }
     if (shown.show && a->peek.volumeLevel(ready)) {
         a->pill.show(shown.level.value, shown.level.min, shown.level.max);  // only takes the pill's own short lock
     }
@@ -355,7 +364,7 @@ void ServiceApp::mediaKey(unsigned state, void* user) {
 }
 
 // Commands from the iDrive app (service mode): show, hide, await, drivemode, popup, gear, pdc, call, daynight, skip,
-// quit.
+// voice, language, quit.
 void ServiceApp::command(const ControlCommand& c, void* user) {
     ServiceApp* a = static_cast<ServiceApp*>(user);
     pthread_mutex_lock(&a->mu);
@@ -429,6 +438,9 @@ void ServiceApp::command(const ControlCommand& c, void* user) {
     if (c.verb == "daynight") {
         a->applyDayNight(c.arg, "iDrive app");
     }
+    if (c.verb == "language") {  // outside mu: an atomic the cluster's labels read
+        applyLanguage(c.arg, false);
+    }
     if (c.verb == "skip" && a->knob) {  // outside mu: the knob's gate has its own lock
         a->knob->idriveSkip(c.arg == kSkipNext);
     }
@@ -437,6 +449,27 @@ void ServiceApp::command(const ControlCommand& c, void* user) {
     }
     if (c.verb == "quit") {
         *a->quit_ = 1;
+    }
+}
+
+void ServiceApp::applyLanguage(int v, bool atStart) {
+    if (!aa::validLanguage(v)) {
+        return;
+    }
+    int was = aa::kLanguageUnknown;
+    if (atStart) {
+        if (!kombi::setIdriveLanguageIfUnknown(v)) {
+            return;  // the app told one since the service started: newer than the file
+        }
+    } else if ((was = kombi::setIdriveLanguage(v)) == v) {
+        return;
+    }
+    // A few lines a run: the language changes only when the driver changes it.
+    static std::atomic<unsigned> logged(0);
+    if (logged.fetch_add(1) < kLanguageChangesLogged) {
+        ELOG("ServiceApp",
+             "iDrive language %d (%s) from the %s, was %d: the cluster's roundabout exit reads \"%s <n>\"", v,
+             aa::languageName(v), atStart ? "last known state" : "iDrive app", was, kombi::exitWord(v));
     }
 }
 

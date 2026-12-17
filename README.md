@@ -40,7 +40,8 @@ guessed. [Setup and limits](docs/USB.md).
 **🎛️ The car's own controls**<br>
 iDrive controller, hard keys, touch screen and steering wheel buttons. NAV, MAP, MEDIA and COM open Android Auto's
 apps. The car's microphone serves the Assistant, which starts from Android Auto's microphone button or, with Android
-Auto on screen, from a short press of the steering wheel's voice button, as Siri does on CarPlay.
+Auto on screen, from a short press of the steering wheel's voice button, as Siri does on CarPlay (iDrive software
+later than `201811150004`).
 
 </td>
 </tr>
@@ -94,7 +95,8 @@ switches the app off if iDrive crashes several times in a row after loading it.
 
 | | |
 |---|---|
-| Latest release | [1.0.0](https://github.com/Jiraiya43/EntryNav2-Android-Auto/releases/latest), the first stable version, tried in a car |
+| Latest release | [1.1.0](https://github.com/Jiraiya43/EntryNav2-Android-Auto/releases/latest), tested on PC; most of it ran in the reference car in a test build |
+| This page | follows `main`, which may already describe the next version ([versions and releases](docs/VERSIONING.md)) |
 | Tried in a car | the reference car, a 2019 BMW G20 (iDrive software `202111011321`) |
 | Other cars | about twenty, reported by their owners ([below](#compatible-cars)); a compatibility check is built in |
 | Next | the [roadmap](ROADMAP.md) says what is left |
@@ -109,9 +111,9 @@ Reported working by their owners, wireless, over USB or both:
 
 | | Models |
 |---|---|
-| **G series** | 3 Series G20 and G21, 5 Series G30, X3 G01 |
-| **F series** | 1 Series F20, F21, F40 and F52; 2 Series F22, F44 and F45; M2 F87; 3 Series F30; 4 Series F36; X1 F48 and F49; X2 F39 |
-| **i and MINI** | i3; MINI Clubman F54, MINI F56 and F57 |
+| **G series** | 3 Series G20 and G21, 5 Series G30 and G31, X3 G01, X4 G02 |
+| **F series** | 1 Series F20, F21, F40 and F52; 2 Series F22, F44, F45 and F46; M2 F87; 3 Series F30, F31 and F34; 4 Series F33 and F36; X1 F48 and F49; X2 F39 |
+| **i and MINI** | i3; MINI Clubman F54, MINI F56 and F57, MINI Countryman F60 |
 
 Each car, with its iDrive software, screen, link and the version tried, is in
 [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md#cars-tried). Not listed? The check of the
@@ -255,7 +257,13 @@ make package-local                                     # artifacts/entrynav2-and
 
 Local packaging reuses unchanged ARM objects and verifies the programs and plugin before writing the unsigned archive
 and its SHA-256 file. It needs `qemu-arm`, GNU `readelf` and Python `pyelftools`. Set `ARM_JOBS` to change the default
-of four compiler jobs. The full release checks are separate:
+of four compiler jobs.
+
+The wrapper checks for the firmware's ARM loader before starting a firmware build. Rootful Docker uses your UID/GID;
+rootless Docker uses container root, which maps to the unprivileged user running the daemon. SDK builds do not need
+a firmware directory.
+
+The full release checks are separate:
 
 ```sh
 make check                                              # style, content checks, PC tests: what CI runs
@@ -263,10 +271,6 @@ bash toolchain/tc.sh make -j4 all hmiapp test-arm-all   # ARM programs, linked a
 python3 -I tests/run_qemu.py                            # ARM tests under QEMU with the car's libraries
 make verify_binary verify_wireless                      # record the programs that passed
 ```
-
-For an unsigned archive installed by SSH only, `make package-local` builds and verifies the ARM binaries, then
-packages them. Build the Docker image first and install `qemu-arm`, `readelf` and Python `pyelftools` on the host.
-`ARM_JOBS` sets the number of build jobs (default: four).
 
 For release signing and publishing, see [CONTRIBUTING.md](CONTRIBUTING.md#releasing-a-version).
 
