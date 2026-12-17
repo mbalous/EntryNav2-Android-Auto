@@ -52,7 +52,7 @@ int readUsbSetting(const char* path, std::string& port);
 enum AccessorySwitch {
     kSwitchAsked,        // START issued; only re-enumeration proves the switch
     kSwitchNotAndroid,   // the AOA version request was rejected or returned an unsupported protocol
-    kSwitchProbeFailed,  // the version request failed temporarily or returned an incomplete response
+    kSwitchProbeFailed,  // the version request timed out or returned an incomplete response
     kSwitchFailed,       // it answered, then a request failed
 };
 // probeResult is the byte count or negative errno from the AOA version request.

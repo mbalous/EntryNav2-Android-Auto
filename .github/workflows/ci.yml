@@ -117,11 +117,12 @@ jobs:
       - name: Build ARM SDK and binaries
         run: |
           docker build -f toolchain/Dockerfile.sdk -t entrynav2-sdk:4.7 toolchain
-          HU_ROOTFS=/nonexistent-rootfs bash toolchain/tc.sh --sdk make -j"$(nproc)" all ARM_EXTRA_CXXFLAGS=-Werror
+          HU_ROOTFS=/nonexistent-rootfs bash toolchain/tc.sh --sdk make -j"$(nproc)" all dev-tools ARM_EXTRA_CXXFLAGS=-Werror
       - name: Check ARM ELF contracts
         run: |
           /usr/bin/python3 tools/verify_sdk.py
           /usr/bin/python3 -m unittest discover -s tests -p test_sdk_artifact.py
+          /usr/bin/python3 -m unittest discover -s tests -p test_sdk_release_checks.py
 
   static-validation:
     name: Static validation

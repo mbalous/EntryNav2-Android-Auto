@@ -38,8 +38,10 @@ git config core.hooksPath .githooks
 - Any new write to the car or on its network is stated in the pull request, then in the changelog and the installation
   guide.
 - The compatibility check writes nothing to the flash memory: only to `/tmp`.
-- Don't change `vehicleId` in `core/sdr_builder.cpp`: the phone files its settings for the car under it.
-  `tests/test_sdr_g20.cpp` freezes the bytes sent to the phone.
+- Don't change the shared `vehicleId` in `core/sdr_builder.cpp`, nor the `vehicle-id` file each installation keeps
+  (`platform/vehicle_id.cpp`): the phone files its settings for the car under that id, and a new id is a new car for
+  it. `tests/test_sdr_g20.cpp` freezes the bytes sent to the phone. Never compute the id from the car's VIN or
+  chassis number: anyone could get them back from it.
 - Never regenerate a frozen capture in `tests/fixtures/` to make a test pass: `test_session_phone`,
   `test_wireless_phone` and `test_kombi_golden` compare every byte sent to the phone and to the cluster. A capture only
   changes with a wanted change of behaviour, explained in the commit.
@@ -94,7 +96,8 @@ One tag per module in the logs (`[Video]`, `[KombiNav]`…). Every source file s
 
 ## Commits, branches and the changelog
 
-- One branch per topic, from `main`: `fix/…`, `feat/…`, `docs/…`.
+- One short-lived branch per topic, from `main`: `fix/…`, `feat/…`, `docs/…`. `main` is the only long-lived branch
+  ([versions and releases](docs/VERSIONING.md)).
 - [Conventional Commits](https://www.conventionalcommits.org/) titles: `type(scope): description`, 72 characters at
   most. Types: `feat`, `fix`, `refactor`, `perf`, `test`, `docs`, `build`, `ci`,
   `chore`. The body says why.
@@ -103,19 +106,16 @@ One tag per module in the logs (`[Video]`, `[KombiNav]`…). Every source file s
   `(#N)`. Upstream syncs use a merge commit to retain upstream history. No need to rebase or reword your commits.
 - **Don't edit `CHANGELOG.md`.** The maintainer writes the entry when merging or in the version commit. If your change
   is visible in the car, say in one sentence in the pull request what changes for the driver.
-- Versions follow [SemVer](https://semver.org/) and are tagged `vX.Y.Z`.
+- Versions follow [SemVer](https://semver.org/) and are tagged `vX.Y.Z` on `main`
+  ([docs/VERSIONING.md](docs/VERSIONING.md)).
 
 ## Releasing a version
 
 For an unsigned local archive that installs by SSH only, use `make package-local`. This does not replace the release
 checks below.
 
-1. `make check`, the ARM build, `tests/run_qemu.py`, `make verify_binary verify_wireless`.
-2. Update `VERSION`, `CHANGELOG.md` (the version's section, date, "PC" or "car") and the version in the commands of
-   `docs/INSTALLATION.md`.
-3. `python3 tools/package_release.py`: `artifacts/entrynav2-android-auto-X.Y.Z-armhf.tar` and its `.sha256`, with its
-   `UPDATE` list signed by the project's key (`.secrets/update-signing-key.pem`, held by the maintainer only) for the
-   USB stick update. Without that key, `--unsigned` makes an archive that installs over SSH only.
-4. Pull request `chore: version X.Y.Z`, then the `vX.Y.Z` tag on `main` and a GitHub release titled "EntryNav2
-   (EntryEvo) Android Auto X.Y.Z" with the archive, its `.sha256` and the changelog's section. A version never tried in
-   a car is marked *pre-release*.
+The maintainer releases versions as [docs/VERSIONING.md](docs/VERSIONING.md) describes: the checks, a pull request
+`chore: version X.Y.Z`, an annotated tag `vX.Y.Z` on `main`, the archive built from that tag with
+`python3 tools/package_release.py` and its `UPDATE` list signed by the project's key
+(`.secrets/update-signing-key.pem`, held by the maintainer only; without it, `--unsigned` makes an archive that
+installs over SSH only), then the GitHub release, marked *pre-release* for a candidate.

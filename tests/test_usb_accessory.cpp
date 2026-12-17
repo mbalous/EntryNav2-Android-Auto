@@ -207,25 +207,15 @@ void switchRequests() {
     }
     CHECK(other.protocolAsked == 1 && other.strings.empty() && other.started == 0);  // nothing more was sent to it
 
-    fake::Phone temporary;
-    temporary.probeFailures = 1;
-    {
-        fake::Device device(temporary);
+    for (const int reply : {-ETIMEDOUT, 0, 1, -ENODEV, -EIO}) {
+        fake::Phone failed;
+        failed.failProbes(1, reply);
+        fake::Device device(failed);
         unsigned protocol = 0;
         int probeResult = 0;
-        CHECK(evo::askAccessoryMode(device, protocol, probeResult) == evo::kSwitchProbeFailed &&
-              probeResult == -ETIMEDOUT);
-        CHECK(temporary.strings.empty() && temporary.started == 0);
-    }
-    fake::Phone shortReply;
-    shortReply.probeFailures = 1;
-    shortReply.probeFailureResult = 1;
-    {
-        fake::Device device(shortReply);
-        unsigned protocol = 0;
-        int probeResult = 0;
-        CHECK(evo::askAccessoryMode(device, protocol, probeResult) == evo::kSwitchProbeFailed && probeResult == 1);
-        CHECK(shortReply.strings.empty() && shortReply.started == 0);
+        const auto expected = reply == -ETIMEDOUT || reply >= 0 ? evo::kSwitchProbeFailed : evo::kSwitchNotAndroid;
+        CHECK(evo::askAccessoryMode(device, protocol, probeResult) == expected && probeResult == reply);
+        CHECK(failed.strings.empty() && failed.started == 0);
     }
     fake::Phone unsupported;
     unsupported.protocolVersion = 0;

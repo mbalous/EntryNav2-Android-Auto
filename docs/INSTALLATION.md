@@ -26,15 +26,16 @@ The version number is written only twice: in the `scp` command of step 1 and on 
 of the archive you downloaded. `169.254.1.0` is the reference car's address on the ENET cable: replace it with your
 head unit's if it differs.
 
-This page describes the current version. Each archive holds its own `INSTALLATION.md`: for an older version, follow
-the one in its archive (in 0.10.0, the supervisor is called `evo-trial`, not `aa-supervisor`).
+This page follows `main`, which may be ahead of the latest release: for the latest release, 1.1.0, follow
+[its guide](https://github.com/Jiraiya43/EntryNav2-Android-Auto/blob/v1.1.0/docs/INSTALLATION.md). Each archive holds
+its own `INSTALLATION.md`: for an older version, follow the one in its archive (in 0.10.0, the supervisor is called `evo-trial`, not `aa-supervisor`).
 
 ## 1. Copy the archive to the car
 
 From the PC, in the archive's folder:
 
 ```sh
-scp entrynav2-android-auto-1.0.0-armhf.tar root@169.254.1.0:/tmp/
+scp entrynav2-android-auto-1.1.0-armhf.tar root@169.254.1.0:/tmp/
 ssh root@169.254.1.0
 ```
 
@@ -46,7 +47,7 @@ flash memory yet.
 Nothing is changed during this step.
 
 ```sh
-V=1.0.0
+V=1.1.0
 cd /tmp && rm -rf entrynav2-android-auto-$V && tar -xf entrynav2-android-auto-$V-armhf.tar && cd entrynav2-android-auto-$V
 md5sum -c MD5SUMS
 head -n 1 /etc/version
@@ -216,7 +217,8 @@ reboot
 ```
 
 If `/opt/hmi/data/ro/Plugins` did not exist before the installation and is empty, `rmdir /opt/hmi/data/ro/Plugins`
-removes it too (before `sync`). Keeping `/var/local/data/AA` keeps the settings for a later installation.
+removes it too (before `sync`). Keeping `/var/local/data/AA` keeps the settings for a later installation, and the
+identity the phone knows the car by (`vehicle-id`): removed, the phone meets the car as a new car after a reinstallation.
 
 ## Troubleshooting
 
@@ -225,6 +227,7 @@ removes it too (before `sync`). Keeping `/var/local/data/AA` keeps the settings 
 | No Android Auto row in *Media* | Check step 3 (`md5sum -c`), then restart the head unit: iDrive reads its apps only at start. |
 | iDrive restarts several times right after loading it | The app no longer starts at the third try within 15 minutes and iDrive comes back without it; it starts again by itself at an iDrive start 15 minutes later. To enable it at once after a fix: `rm -f /var/local/data/AA/app.disable /var/local/data/AA/app-guard`, then restart. |
 | Wireless: the phone, paired with the car, never starts Android Auto | Pair the phone again while Android Auto is running (*Start Android Auto* first). A phone paired while the service was not running keeps a list of the car's services without Android Auto ([#72](https://github.com/Jiraiya43/EntryNav2-Android-Auto/issues/72)). |
+| Wireless: Android Auto drops now and then, and `service.log` shows `[WirelessLoop] Bluetooth link back while Android Auto runs` about every 12 s | In iDrive's Bluetooth settings for the phone, untick *Apps* and leave the rest ticked. The car then stops opening its BMW Apps link to the phone: each time that link closed, the car also closed Android Auto's Bluetooth link, and after a few rounds some phones end the session ([discussion #30](https://github.com/Jiraiya43/EntryNav2-Android-Auto/discussions/30)). |
 | Android Auto does not start | Tick *Keep logs* in the menu ([maintenance](MAINTENANCE.md)), reproduce, press *Copy logs to USB stick*, then open an [issue](https://github.com/Jiraiya43/EntryNav2-Android-Auto/issues/new/choose) with the logs. |
 | The system stayed writable | `mount -o remount,ro /`, or restart the head unit. |
 | iDrive's screen no longer responds | Hold iDrive's on/off button for about 30 seconds to restart the head unit. |

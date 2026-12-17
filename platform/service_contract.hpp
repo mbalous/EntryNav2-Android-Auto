@@ -28,10 +28,12 @@ constexpr char kPhoneGps[] = "/var/local/data/AA/gps-telephone";      // present
 constexpr char kPhoneAudio[] = "/var/local/data/AA/android-auto-sound";
 // An Android Auto picture may still be on the cluster of an F-series car (over MOST, kombi_most.hpp).
 constexpr char kKombiMostShown[] = "/var/local/data/AA/kombi-most.shown";
-// That cluster's address and the fields the BMW navigation uses on it, learned while it guides (kombi_most_layout.hpp).
+// That cluster's address, and a field layout an older version may have kept, still tried first (kombi_most_layout.hpp).
 constexpr char kKombiMostLayout[] = "/var/local/data/AA/kombi-most-layout";
 // Present: Android Auto over a USB cable instead of wireless. Empty, or the one USB port to use ("1-1").
 constexpr char kUsb[] = "/var/local/data/AA/usb";
+// The id the phone files this car under, drawn by the service at its first start and kept (vehicle_id.hpp).
+constexpr char kVehicleIdFile[] = "/var/local/data/AA/vehicle-id";
 constexpr char kAppLog[] = "/var/local/data/AA/app.log";
 constexpr char kAppLogOld[] = "/var/local/data/AA/app.old.log";
 // The service's log in the maintenance profile, kept across the car's sleep (kept_log.hpp).
@@ -55,6 +57,7 @@ constexpr char kStateFile[] = "/tmp/entry-aad-state";             // "state pid 
 constexpr char kAppKeyFile[] = "/tmp/entry-aad-appkey";           // NAV/MEDIA/COM/BACK kept Android Auto up
 constexpr char kHardKeyFile[] = "/tmp/entry-aad-hardkey";         // a key left to iDrive: its time is the file's
 constexpr char kDayNightFile[] = "/tmp/entry-aad-daynight";       // day or night, written by the app
+constexpr char kLanguageFile[] = "/tmp/entry-aad-language";       // iDrive's language, written by the app
 constexpr char kControllerFile[] = "/tmp/entry-aad-controller";   // the car's key coding, written by the app
 constexpr char kBrandFile[] = "/tmp/entry-aad-brand";             // "BMW" or "MINI", as iDrive is coded
 constexpr char kDriverSideFile[] = "/tmp/entry-aad-driver-side";  // "left" or "right", as the car is coded

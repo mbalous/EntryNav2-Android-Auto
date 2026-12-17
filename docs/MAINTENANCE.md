@@ -32,10 +32,11 @@ The service reads no setting from its environment: its values are fixed, in the 
 | `usb` | Present: Android Auto over a USB cable instead of wireless (the menu's *USB cable instead of wireless* box). Empty, or the name of the only socket to watch: see [USB](USB.md) |
 | `autostart` | Present: Android Auto starts with iDrive (the menu's *Start automatically* box) |
 | `kombi-off` | Present: nothing is sent to the cluster or the head-up display (Ethernet on the G series or MOST on the F series) |
-| `kombi-most-layout` | Written by the service on an F series with a MOST cluster: the cluster's address and the fields the BMW navigation uses on it, learned during guidance ([compatibility](COMPATIBILITY.md#arrows-on-the-f-series-cluster)). Deleted, it is learned again at the next BMW guidance; damaged, it is ignored then written again |
+| `kombi-most-layout` | Written by the service on an F series with a MOST cluster: the cluster's MOST address. A field layout an older version may have written there is still tried first; nothing is learned from a BMW route ([compatibility](COMPATIBILITY.md#arrows-on-the-f-series-cluster)). Deleted, it is written again once the cluster is found; damaged, it is ignored then written again |
 | `gps-telephone` | Present: the phone keeps its own GPS, the car's is not passed on (the menu's *Use the phone's GPS* box). Worth trying on a car without BMW factory navigation whose position drifts: such a car may have no GPS antenna (the service log says which, [below](#the-cars-speed-engine-type-and-navigation-coding)). Never ticked by the service itself |
 | `android-auto-sound` | Present: experimental, the car plays the phone's music and guidance itself, as it plays CarPlay's, instead of over Bluetooth; uncompressed over the same Wi-Fi as the picture (the menu's *Android Auto sound (experimental)* box, see [below](#android-auto-sound-experimental)). Absent: over the car's Bluetooth, as always |
 | `maintenance` | Present: the app and the service keep their logs (the menu's *Keep logs* box, see [Logs](#logs)) |
+| `vehicle-id` | Written by the service at its first start: the identity the phone files this car under (a random UUID; nothing read from the car, never its VIN), sent at every connection. Deleted or damaged, a new one is drawn at the next start and the phone meets the car as a new car. Before each installation had its own, every installation sent `3b9e7d52-1c4f-4a8e-b6d0-5f2a9c81e4b3`: written in the file by hand, the car stays the one the phone knew, for a single equipped car only (two cars under it are one car for the phone). A file that cannot be read is left as it is; when none can be kept, that old identity is sent. The service log's `[SDR] ServiceDiscovery identity` line says which: `own vehicle id` or `shared vehicle id` |
 | `update-report.txt` | Written by the update from a USB stick ([installation](INSTALLATION.md#from-a-usb-stick-without-a-pc)): what its last check or installation found and did. Copied with the logs |
 | `update-pending` | Present during the few seconds when an update from a USB stick puts its files in place, or after a power cut at that moment: the next update reads it to finish. Do not touch it, except after a reinstallation over SSH, which makes it useless |
 
@@ -127,6 +128,32 @@ To be checked in a car, with *Keep logs* ticked:
 5. A Google Maps guidance, then a BMW route started in iDrive: the `told to the phone unrequested` line within a few
    seconds; nothing stopped. Does Maps end its guidance and its voice prompts, or carry on?
 6. No BMW route during the whole drive: only `PROJECTED` answers, no stop line, the map key as before.
+
+## The roundabout exit on the cluster
+
+**Tested on PC only.** At a roundabout, the road line of the cluster and the head-up display starts with the exit to
+take: `Sortie 2 - Rue A`. Its word follows iDrive's language, as the app's menu does: *Ausfahrt* in German, *Exit* in
+English, *Salida* in Spanish, *Uscita* in Italian, *Sortie* in French, *Saída* in Portuguese, *Zjazd* in Polish.
+In iDrive's other languages it is in English, Russian included (the app's menu is in English there too), and so it is
+until the app has read the language. The words are short and come first: the road name after them is what the field
+cuts (30 characters on the F series' MOST cluster).
+
+The app reads iDrive's language where iDrive publishes it for apps, the car data property `vehicle.language` (only
+read), writes it to `/tmp/entry-aad-language` for a service started later, and tells a running service at once. A
+language changed in iDrive's settings shows at the next drawing of the arrow, on the same roundabout too.
+
+| Line | When |
+|---|---|
+| `CDS vehicle.language = '{"language":6}' -> language 6 (fr-FR), written, told to the service` (`app.log`) | The language when the app starts, then at each change: 8 lines at most per start of iDrive. `no service to tell` while Android Auto is off |
+| `[ServiceApp] iDrive language 6 (fr-FR) from the iDrive app, was 3: the cluster's roundabout exit reads "Sortie <n>"` | The service hears a change; `from the last known state` when it starts. 8 lines at most per start |
+| `[Main] iDrive language not read from /tmp/entry-aad-language: …` | The service starts without it (the app has not read the language): English until the app gives it |
+
+iDrive numbers its languages: 1 German, 2 English (UK), 3 English (US), 4 Spanish, 5 Italian, 6 French, 14 Russian,
+15 French (Canada), 16 Spanish (US), 17 Portuguese, 18 Polish; `other` in the lines for the rest.
+
+To be checked in a car, with *Keep logs* ticked: the `CDS vehicle.language` line in `app.log` with iDrive's language;
+a roundabout during a Google Maps guidance, its exit in that language on the cluster; iDrive's language changed during
+the guidance, the next arrow in the new one.
 
 ## Android Auto sound (experimental)
 
@@ -225,10 +252,15 @@ During a session the sound never ends or delays Android Auto:
   lead, its music's window is widened to 32 messages (`max_unacked`, the music only, only with the box): ten messages
   of 10 ms are 100 ms of music per round trip of the link, too little once round trips reach 100 ms. The phone keeps
   the lead and its window ahead of the car and no more, and sends as fast as the car plays, whatever its own clock;
-  round trips up to 300 ms and a stall of 400 ms are not heard. A message the car cannot take yet (its route not
+  round trips up to 300 ms are not heard. A message the car cannot take yet (its route not
   granted, its output closed) is acked a second after it came, so that the phone slows down but never stops; how many,
   with *Keep logs*, ends the `[Session]` line (below). Prompts are acked as they arrive (their route may keep them
   waiting); the picture as before.
+- The music starts playing once 500 ms of it are there (or 500 ms after its first sound): a phone sends its music as
+  it plays it, never ahead, so what the car holds when it starts is all that covers a stall of the Wi-Fi link. A
+  stall shorter than that is not heard; a pause, a skip or a new track is heard half a second later. A longer stall
+  cuts the music, which gathers 500 ms again before playing on; how many cuts, with *Keep logs*, ends the `[Session]`
+  line too.
 - A route refused or not answered (15 s for the music, 4 s for a prompt or the Assistant's voice, whose `0x319` only
   falls back to `0x31A` as said above; each `ProcessingAck` gives the car that time
   again, 30 s at most; a request `vmostd` keeps refusing counts from its first try), or an output that does not open
@@ -382,6 +414,11 @@ app's listener: iDrive's dispatcher holds its lock there, and defers a removal t
 checks that the dispatcher lists that listener, and leaves the key to iDrive when it does not. No iDrive code is changed
 and nothing is sent on the car's network. The long press stays iDrive's.
 
+Only on iDrive software later than `201811150004` (first line of `/etc/version`). On that software an F22's iDrive
+froze at the press of the voice key with Android Auto on screen, and had to be restarted by hand. There, on older
+software and when the version cannot be read, the app only hears the key: it stays iDrive's, as before 1.0.0, and
+`app.log` says so once per load (`iDrive's voice dialog not set aside on iDrive software …`).
+
 What it logs:
 
 - `app.log`, once per load: `steering wheel voice key: registered, CHmiMFLControllerEvent group 0x…`, or `not
@@ -434,12 +471,23 @@ nothing left of the phone's.
 for the phone, and what iDrive reads of it for its own screens, given to the phone's sensors:
 
 - **The wheel speed** (Vehicle block `0x05` instance `0`, function `0x621` CarSpeed2: one 16-bit value in 1/64 km/h,
-  `0xFFFF` none), the speed CarPlay sends the iPhone ten times a second with its position. While a value less than a
-  second old says 0, the position sent stays where the car stopped (the last valid fix then, with its altitude), with
-  speed 0 and no heading: a receiver drifting at a standstill no longer moves the car on the phone (#265). While it
-  says more, it is the speed sent with the receiver's position. A value a second old or more, `0xFFFF`, or none at all
-  changes nothing: the receiver's fix as before. Read only where the car's position goes to the phone (its GNSS ring
-  there, the *Use the phone's GPS* box unticked).
+  `0xFFFF` none), the speed CarPlay sends the iPhone ten times a second with its position. CarPlay never reads it:
+  it asks the block to notify it of each change, and every 100 ms takes the last value it received, however old.
+  The service keeps the last value the same way, from the car's own messages (it asks for no notification: the copy
+  of the block and the one read at the start only). While the last value says 0, the position sent stays where the
+  car stopped (the last valid fix then, with its altitude), with speed 0 and no heading, until the car sends another
+  speed: a receiver drifting at a standstill no longer moves the car on the phone (#265). Some cars send the speed
+  only when it changes (an M2 F87 sent none for 70 s at a stop): the 0 then holds the position for the whole stop,
+  where a limit of one second let it go a second after each stop. While the value says more, it is the speed sent
+  with the receiver's position. `0xFFFF`, no value yet, or the controller reader's connection lost or the reader
+  stopped (the last value is forgotten then) changes nothing: the receiver's fix as before. Read only where the
+  car's position goes to the phone (its GNSS ring there, the *Use the phone's GPS* box unticked).
+
+  Nothing checks the receiver's own speed against a 0 the car has not renewed: at a standstill, a receiver without a
+  good antenna gives jumps, from which the service estimates speeds of several metres a second when the receiver gives
+  none, so no threshold was found that a drifting receiver could never pass at a stop. Were a car to stop sending its
+  speed while the connection holds, the position would stay where the car last stopped until the next value: report
+  it, with the logs.
 - **The engine type** (same block, function `0x701` VehiclePartType, its fourth byte), told to the phone as its fuel
   the way CarPlay tells the iPhone: `0`, `4`, `5` petrol, `6`, `7` diesel, `8`, `9` electric (no charging connector:
   the car does not say which); any other value says nothing, and petrol stays.
@@ -461,6 +509,22 @@ for the phone, and what iDrive reads of it for its own screens, given to the pho
   comes after a phone connected is declared at its next connection). While a value says nothing, or once the controller
   reader lost its connection, the phone is told the sensor is unavailable, never left on a stale value. The driving
   status stays unrestricted (a project choice).
+- **The way the car faces**, to the phone's COMPASS sensor (`core/car_heading.hpp`). At a standstill Android Auto
+  turns its map with a compass, the phone's own unless the car gives one. Google Maps is known to follow the car's
+  compass at a stop, rather than the way the phone lies in the car, only after some driving; not yet seen on our cars.
+  The position keeps no heading at a standstill: nothing shows the phone would use one at speed 0. On the unit only the BMW navigation knows the way the car faces at a standstill (its dead reckoning, from a
+  gyroscope and the wheel ticks, where it is coded), the receiver's course means nothing below 0.5 m/s, and iDrive's
+  files read no compass from any other unit (a compass mirror included). So the compass is the course of the car's
+  fixes while the gear says drive, and while the wheel speed holds the position at a standstill (above) that course is
+  kept, sent again with each new fix, about once a second (about 1.5 s of validity in Google Maps, about 1 Hz asked by
+  Android Auto's integration guide). BMW's CarPlay also keeps the last valid course in the sentence it gives the iPhone
+  (`cbCourseSend` @0x1c0320). The heading is forgotten, and the phone told the compass is unavailable, when the fix
+  goes, or when the car moves without a course (at each start from a stop for a second or two: it may turn), in
+  reverse (the course points behind the car), in neutral, in park or with its gear unknown. It is declared with the
+  position, whenever the car's GNSS ring is there, so that it works from the first connection: until the car first
+  drives forward with a fix, and whenever the heading is forgotten, the phone is told the compass is unavailable, as
+  it is told for the position before its first fix, and keeps its own. It is from true north: the car knows no
+  magnetic north, which the phone's own compass gives.
 - **The navigation coding**, read by the iDrive app as CarPlay reads it when it starts (the car's persistence key
   `coding/NAVIGATION`, byte 9, low half): variants `1`, `2`, `4`, `6`, `7` and `9` have BMW factory navigation; on any
   other, CarPlay switches the GPS receiver on itself, and the car may have no GPS antenna. Then, if the position
@@ -491,23 +555,28 @@ Service log, always (one line each at most per start, a summary at the end):
 | `[Vehicle] first gear: GearBox 3, ReverseGear none = park (101), for the phone's sensor` | The first status of each kind of value (`gear`, `parking brake`, `outside temperature`, `odometer`, `tank`), and what it gives the phone (`no information, nothing sent`) |
 | `[Vehicle] first tank: reserve 0 (no), range 523 km, level 42 (no unit known: not sent), for the phone's sensor` | The cluster's tank: its reserve, its range and its level as they come |
 | `[Vehicle] 05.00 function 0x621 (wheel speed) answered an error: …` | A block refused a read (one line per function) |
+| `[GPS] compass: the car's heading known (its course driving forward, kept while it stands still)` | The first heading since the start: a course with the gear in drive |
+| `[AASession] car heading (compass) unavailable: no fix, or no course driving forward since the car last moved` | The compass went (`back`: it came back), 20 lines at most per connection: when the phone starts it before the first drive forward, at each start from a stop, and after reversing until the car drives forward |
 | `[SDR] sensor source: fuel diesel (read in the car), no EV connector` | At each session: the fuel told to the phone, and where it came from |
 | `[SDR] sensors: 7 removed, 1 added, day/night + driving status + the car's odometer, fuel, parking brake, gear, outside temperature; car GPS missing (phone GPS)` | At each session: the car's readings declared to the phone (`1 added`: ENVIRONMENT, which the template lacks) |
 | `[AASession] gear: the phone subscribed to the car's reading` | The phone started one of them |
 | `[GPS] layout external: speed sent 13.9 m/s (x3.6 = 50 km/h), … (the car's wheel speed)` | Every 30 s with a fix: where the speed sent comes from (`the car stands still: position held`, `the receiver's speed`, `no speed`) |
+| `[GPS] wheel speed 0 not renewed for 1000 ms: the position stays held until the car sends another speed, its last value kept as CarPlay keeps it` | Once per stop, 20 at most: the car sends its speed only when it changes, and the hold keeps its last 0 |
 | `[Vehicle] summary: wheel_speeds=1234 longest_gap_ms=110 engine_type=6 statuses=57 gear_box=3 reverse_gear=1 hand_brake=2 standstill_brake=-1 outside_raw=110 odometer_km=48213 tank_level=42 reserve=0 range_km=523` | At the end: speeds received, the longest wait between two, the engine type (`-1`: none came), the other statuses received and each one's last raw value (`-1`: none came, or the connection was lost) |
 
 With *Keep logs*, a `[GPS]` line each time the speed starts or stops counting (`wheel speed 0: the position is held
-while the car stands still`, `wheel speed 48.3 km/h: sent with the receiver's position`, `no wheel speed within 1000
-ms: the receiver's speed, as without it`), 200 at most, and a `[Vehicle]` line at each change of the gear, the parking
+while the car stands still`, `wheel speed 48.3 km/h: sent with the receiver's position`, `no wheel speed (none came,
+0xffff, or the controller reader's connection is gone): the receiver's speed, as without it`), 200 at most, and a
+`[Vehicle]` line at each change of the gear, the parking
 brake, the outside temperature, the odometer or the tank (`gear: GearBox 2, ReverseGear 1 = reverse (102)`), 200 at
 most. The app's log says `navigation coding: variant 4, BMW factory navigation` when iDrive starts.
 
 To be checked in a car first, in this order:
 
 1. Car parked, Android Auto started: the `[Vehicle] first wheel speed` line (`vmostd` lets the copy of `0x621` through
-   after the read), then the summary's `wheel_speeds` and `longest_gap_ms` after a few minutes: the speed must come at
-   least once a second, car stopped included, or nothing is ever held (CarPlay reads it every 100 ms).
+   after the read), then the summary's `wheel_speeds` and `longest_gap_ms` after a few minutes. A `longest_gap_ms` of
+   tens of seconds is a car that sends its speed only when it changes: at each stop the `[GPS] wheel speed 0 not
+   renewed` line, and the position held until the car moves off.
 2. Driving at a steady speed with *Keep logs*: the speed in the `[GPS]` lines against the speedometer (the unit: 1/64
    km/h).
 3. Stopped at a light with Google Maps open: the arrow stays still, then follows the car as soon as it moves; on the
@@ -529,6 +598,50 @@ To be checked in a car first, in this order:
     `level` against the gauge (full, half, near empty): its unit, litres or a share of the tank, decides whether it can
     go to the phone as its fuel level.
 11. Low fuel: `reserve 1 (reserve)` when the cluster warns, and what Google Maps then proposes.
+12. The compass, on a car whose position goes to the phone: at the first connection the `[SDR] sensors` line says
+    `car GPS available: position and compass`, and parked before any drive the phone keeps its own compass (the
+    `[AASession] car heading (compass) unavailable` line). Drive forward 5 to 10 minutes with Google Maps open, the
+    phone lying across the car, then stop: the arrow must point the way the car faces, not the phone. Then reverse into
+    a space: the `unavailable` line again, and the phone's own compass until the car drives forward. Where the magnetic
+    declination is large, how far the map turns from the road at a stop.
+
+## The volume level
+
+**Tested on PC only**: never tried in a car yet. The volume pill over Android Auto shows what iDrive's own volume bar
+shows: the AudioMaster's `VisibleVolumeIndicator` (block `0x20` instance `0`, function `0xC08`), the front screen's
+record. The car refuses to have it read: a `Get` is answered with error `0x03` (*function not available*), three times,
+at each start of every car whose log we have
+([#288](https://github.com/Jiraiya43/EntryNav2-Android-Auto/issues/288)). iDrive never reads it either: it subscribes
+to it, with its own address on the bus, and expects the level in answer, then at each change. The service asks for it
+the same way, on the controller reader's connection, so that the first turn of the knob shows the pill; until the
+service has a level, a turn dims Android Auto's picture for a moment instead.
+
+What it sends on the car's network, nothing else, and no BMW file is changed:
+
+| Message | When |
+|---|---|
+| Shadow registration of block `0x20` instance `0` (a copy of its messages) | When the controller reader starts; removed when it stops |
+| `20.00.001` Set `[01][the unit's address][0C 08]` (Notification, SetFunction for `0xC08`: the level sent to the unit, as iDrive already asked) | When the controller reader starts; again 16 s, then 32 s, later while no level came, three times in all. Never cleared: that would end iDrive's own |
+| `20.00.C08` Get `[01 00]` (the level's first record, read only) | Instead, only when the car's vMOST library does not give the unit's address (`vmostOwnAddrGet`), as before: refused, it still lets the level's changes through, the first one at the first turn of the knob |
+
+Service log:
+
+| Line | Meaning |
+|---|---|
+| `[Knob] volume level 20.00 function 0xc08: shadow OK; Notification.Set for this unit (0x0100), as iDrive asks for it: sent (0)` | The level asked at the start |
+| `[Knob] volume level: 30 (0 to 100)` | A level came: right after the line above, then at each change, 50 lines at most |
+| `[ServiceApp] volume level received from the car: pill on` | The first one: from then on a turn of the knob shows the pill (`pill unavailable`: the pill could not be drawn) |
+| `[Knob] volume level 20.00 function 0xc08: none 16 s after asking, asked again (2 of 3); …` | No level yet: asked again |
+| `[Knob] volume level 20.00 function 0xc08: shadow OK; this unit's address not in the library (-1, 0x0000): read (Get) sent (0), the level comes at its first change` | The read of before, without the unit's address |
+| `[Knob] volume level: the AudioMaster answered function 0xc08 with error 0x03 (1 byte(s))` | The car's answer to that read, once; with function `0x001`, an error to a `Notification.Set`, the service's or iDrive's own |
+| `[Knob] summary: … volume_levels=12 volume_level_asks=1` | At the end: the levels received, and how many times the level was asked for |
+
+To be checked in a car first:
+
+1. Android Auto started, no key touched: the `Notification.Set` line, then within a second a `volume level:` line and
+   `pill on`; `volume_level_asks=1` in the summary.
+2. The first turn of the knob with Android Auto on screen: the pill, the picture not dimmed.
+3. iDrive's own screens: its volume bar as before, and no bar opening by itself when Android Auto starts.
 
 ## Logs
 
@@ -645,6 +758,43 @@ With the logs on, the service also writes a `[Session]` line every 10 seconds of
 | `within 25 ms of the previous one` | Pictures that arrived less than 25 ms after the previous one: pictures in pairs, of which the screen only draws the second |
 | `held`, `longest` | Wireless only: pictures held until 25 ms after the previous one, and the longest wait. Always 0 over USB |
 | `music: N acked by force` | Only with the *Android Auto sound (experimental)* box: the phone's music messages acked a second after they came, before the car played them (its route not granted, its output closed). Several while the music plays: the car's output is not keeping up |
+| `N cut(s)` | Same box: the times the car's music output ran out of sound and more came less than 1.5 s later: the music was cut. With a `longest silence` above 500 ms on the same line, a stall of the link; without, a pause, a skip or the gap between two tracks |
+
+### The phone's music jumping after a key
+
+With the logs on, the service writes a line when the phone's music jumps less than 3 seconds after the press of a key
+it sent to the phone (rotary steps are not keys here), 16 at most per session. The phone tells Android Auto's media
+status every second; the service compares it with what it last sent, and never writes the track's title:
+
+```text
+[AASession] media status ch12: the phone's music went back to the track before, 380 ms after the car pressed key 23
+for it (released after 140 ms)
+```
+
+| Part | Meaning |
+|---|---|
+| `went back to the track before` | The track's details (title, artist, album) are again those shown before the current ones |
+| `went to another track` | The track's details changed to others |
+| `went back in its track from 95 s to 0 s` | The position in the track went back 3 s or more. A previous track pressed late in a track restarts it; a track change also brings the position back, on a line of its own. Each of the two signs is told once per press |
+| `key 23` | The key sent last: 23 the controller's push (`KEYCODE_DPAD_CENTER`), 19 to 22 its tilts, 4 BACK, 84 the voice key, 87 and 88 next and previous track (the steering wheel's track buttons or iDrive's own skip, Android Auto sound only), 65537 MEDIA, 65538 NAV, 65540 COM or the steering wheel's phone button |
+| `380 ms after`, `released after 140 ms` | How long after that key's press the sign came, and when its release went (`still held`: not yet) |
+
+It is a diagnostic for [#298](https://github.com/Jiraiya43/EntryNav2-Android-Auto/issues/298): pressing the
+controller on one icon of Android Auto's side bar (the notifications, or the one that swaps the two views) also went to
+the previous track. For that press the service only sends the phone key 23, a press then its release; nothing in it
+asks for a track. Tick *Keep logs*, start Android Auto, make it happen once, then send `service.log` and `app.log`
+together, the time it happened noted. With this line at that moment:
+
+- `iDrive skip decision: previous (reason 2)` in `app.log` (1.0.0 and later): iDrive's own skip service decided it,
+  skipping over Bluetooth itself, or through the service with the *Android Auto sound (experimental)* box (key 88 on
+  the line then).
+- `app.log` with iDrive off Android Auto's blank page then (its last `hold: state 13 focus` line says 0, `Android Auto
+  stays, without the hold`, or an iDrive screen in `CDS hmi.graphicalContext` since): the press also reached an iDrive
+  screen under Android Auto, whose media buttons skip over Bluetooth.
+- Key 88: the service sent the previous track itself; the `[Knob]` lines before it say why (`WHEEL_PREVIOUS`,
+  `IDRIVE_PREVIOUS`).
+- None of these, iDrive on its blank page (`hold: state 13 focus -> 1` last): the phone's Android Auto skipped by itself
+  on key 23.
 
 ### Clearing the logs
 

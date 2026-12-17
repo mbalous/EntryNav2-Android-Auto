@@ -21,6 +21,7 @@
 #include "media_metadata.hpp"
 #include "played_acks.hpp"
 #include "sdr_builder.hpp"
+#include "track_jump.hpp"
 
 namespace aa {
 
@@ -117,6 +118,9 @@ public:
     void setCodedDriverSide(DriverPosition side) { codedSide_ = side; }
     // The model as the car is coded (its series, "G20"); kept by the caller. Null: "iDrive".
     void setCodedModel(const char* model) { codedModel_ = model; }
+    // The id the phone files this car under, this installation's own (platform/vehicle_id.hpp); kept by the caller.
+    // Null: the id every installation shared.
+    void setVehicleId(const char* id) { vehicleId_ = id; }
     // The fuel as the car says it. Without a query, or when it says nothing: petrol.
     void setCarFuel(CarFuelQuery query, void* user_data) {
         carFuel_.fn = query;
@@ -257,6 +261,7 @@ private:
     const char* carMake_;
     DriverPosition codedSide_;
     const char* codedModel_;
+    const char* vehicleId_;
     Callback<CarFuelQuery> carFuel_;
     Callback<CarGuidanceStop> carStop_;
     AudioPathQuery audioPath_;
@@ -300,11 +305,15 @@ private:
     uint32_t microphoneChunks_;    // sent since the phone opened the microphone
     // Log throttles, per session.
     unsigned framesSeen_[256];
-    unsigned keysLogged_, movesLogged_, navigationLogged_, pings_;
+    unsigned keysLogged_, movesLogged_, navigationLogged_, compassLogged_, pings_;
     unsigned pingsAsked_, pingAnswers_;  // our own pings, and the phone's answers to them
     uint32_t playbackState_;
     MediaMetadata metadata_;               // the last track details handed to the callback, this session
     bool metadataRead_, metadataRefused_;  // each logged once a session, without their text
+    // The phone's music jumping back or to another track just after a key sent to it (track_jump.hpp, #298): one
+    // line each, kTrackJumpsLogged (aa_channels.cpp) at most a session.
+    TrackJumpWatch trackJump_;
+    unsigned trackJumpsLogged_;
     // Messages other than pings that came in clear after TLS (notePlain), and the first kinds of them (channel << 16
     // | id), each logged once.
     static const unsigned kPlainKindsLogged = 16;

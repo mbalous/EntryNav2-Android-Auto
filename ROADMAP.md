@@ -54,11 +54,12 @@ An item is ticked only with proof in a car: a test on PC is not enough.
 | Camera opened by its button without park assist: not yet checked that Android Auto leaves it the screen | park assist is followed (`sensors.PDCStatus`, since 0.13.0-rc.3), not the camera alone | number of the camera's screen, noted in `app.log` |
 | During a call, the controller also acts on iDrive's call screen | same as above | read the screen iDrive shows |
 | G-series head-up display: the arrow does not come back after a speed limit is shown, and stays hidden beyond 1.6 km | the cluster's behavior | to be studied |
-| The roundabout exit text on the G-series cluster is in French | fixed text | follow iDrive's language |
-| The steering wheel voice button stays with iDrive | when it went to Android Auto, iDrive also answered "function not available" (tried in November 2026) | to be reviewed ([discussion #193](https://github.com/Jiraiya43/EntryNav2-Android-Auto/discussions/193)) |
+| The roundabout exit text on the cluster: following iDrive's language not yet seen in a car | it was fixed text, French on the G series and English on the F series | since 1.1.0 it follows iDrive's language, read by the app; to be confirmed in a car ([maintenance](docs/MAINTENANCE.md#the-roundabout-exit-on-the-cluster)) |
+| On iDrive software `201811150004` and older, the steering wheel's voice button stays with iDrive | on an F22 with that software, setting iDrive's voice command aside at the key's press froze iDrive (1.0.0); why is not known | a way that does not call iDrive from inside the key's event, to be tried in a car with that software ([maintenance](docs/MAINTENANCE.md#the-steering-wheels-voice-key-the-phones-assistant)) |
 | Slow wireless on some cars; no lag over the cable | the pictures already arrive late from the phone, the car does not hold them back ([#203](https://github.com/Jiraiya43/EntryNav2-Android-Auto/issues/203)): phone or radio, exact cause not found | the `[WifiLink]` and `[Session]` lines of the service log |
 | On some cars, the FM radio takes the screen back while driving (X1 F48) | iDrive raises its radio page by itself when the tuner follows the station | since 0.13.0-rc.11 Android Auto takes the screen back when that page comes up with no key pressed; to be confirmed in a car ([#138](https://github.com/Jiraiya43/EntryNav2-Android-Auto/issues/138)) |
-| One car identity for everyone: a phone used in two equipped cars mixes them up | fixed `vehicleId` | an identifier for each installation |
+| The controller pressed on one icon of Android Auto's side bar (notifications, or swapping the two views) also goes to the previous track (F34; seen once on another car) | not found: the service sends that press as the centre key only, never a track key; the phone itself or an iDrive screen under Android Auto skipping over Bluetooth ([#298](https://github.com/Jiraiya43/EntryNav2-Android-Auto/issues/298)) | the service's `the phone's music went back` line with `app.log` of the same drive ([maintenance](docs/MAINTENANCE.md#the-phones-music-jumping-after-a-key)) |
+| The first turn of the volume knob dims Android Auto's picture; the volume overlay only from then on | the car refuses to have its volume level read: the service learned it at that first turn | since 1.1.0 the level is asked for at the start as iDrive asks for it ([maintenance](docs/MAINTENANCE.md#the-volume-level)); to be confirmed in a car ([#288](https://github.com/Jiraiya43/EntryNav2-Android-Auto/issues/288)) |
 
 ## After 1.0
 
@@ -66,11 +67,12 @@ An item is ticked only with proof in a car: a test on PC is not enough.
 |---|---|
 | Sound over Wi-Fi instead of Bluetooth | experimental box, off by default, tested on PC only ([maintenance](docs/MAINTENANCE.md#android-auto-sound-experimental)) |
 | Screen shown by iDrive read directly (alerts, camera, calls) | screen numbers noted in `app.log` since 0.13.0-rc.3 |
-| Compass sent to the phone (map oriented when stopped) | idea |
+| Compass sent to the phone (map oriented when stopped) | the car's course driving forward, kept while it stands still, declared with the car's position from the first connection, tested on PC only ([maintenance](docs/MAINTENANCE.md#the-cars-speed-engine-type-and-navigation-coding)); the BMW navigation's own heading (dead reckoning, cars with it coded) not read |
 | Dashboard favorite button that opens Android Auto | idea |
 | The phone's Bluetooth audio picked by itself when Android Auto connects | idea (see [#87](https://github.com/Jiraiya43/EntryNav2-Android-Auto/issues/87)) |
 | Album art on iDrive | idea |
 | Another structure of the Bluetooth library | refused for now, the report and the library are missing |
+| The phone's vehicle id taken from the car's chassis number (Vehicle block `0x05`, function `0xC75`, the VIN's last seven characters) | refused: an id computed from it alone gives it back to whoever tries them all; each installation draws its own instead ([maintenance](docs/MAINTENANCE.md#settings)) |
 | On-screen message if Android Auto does not start in production | idea |
 
 ## Out of scope

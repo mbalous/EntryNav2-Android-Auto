@@ -25,6 +25,7 @@ uint32_t UsbHost::nowMs() {
 namespace {
 
 const uint32_t kBusyRetryMs = 2000;
+const unsigned kMaxAoaRetries = 3;
 
 int watchUsb(const char* sysfs) {
     if (strcmp(sysfs, "/sys/bus/usb/devices") != 0) {
@@ -355,6 +356,9 @@ private:
         const uint32_t started = host_.nowMs();
         const auto cancelled = [](void* host) { return static_cast<UsbHost*>(host)->stopRequested(); };
         const auto result = askAccessoryMode(*device, protocol, probe, &start, cancelled, &host_);
+        if (host_.stopRequested()) {
+            return;
+        }
         ELOG("UsbLoop", "%s AOA on %s: probe %d, protocol %u, result %d, action %d", recovery ? "retry" : "initial",
              phone.port.c_str(), probe, protocol, result, start);
         if (denied(-probe) || denied(-start)) {
@@ -362,7 +366,7 @@ private:
         } else if (result == kSwitchAsked) {
             transition_ = Transition::Switch;
             transitionSince_ = started;
-        } else if (!recovery && ((result == kSwitchNotAndroid && probe != -EPIPE) || ++failures_ >= 4)) {
+        } else if (!recovery && (result == kSwitchNotAndroid || ++failures_ > kMaxAoaRetries)) {
             park(phone, "AOA probe or identity transfer refused");
         }
     }
